@@ -45,7 +45,6 @@ Pod::Spec.new do |s|
   s.resources = [
     'Resources/Feedbacks.storyboard',
     'Resources/Lottie/*.json',
-    'Resources/Fonts/**/*.{ttf,otf}',
     'Sources/**/*.xib',
   ]
 

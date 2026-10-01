@@ -68,7 +68,7 @@ class CongratsBSVC: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         
-        self.ldynamic_medal.font = UIFont(name: "Poppins-Medium", size: 14)
+        self.ldynamic_medal.font = UIFont(name: "Inter-Medium", size: 14)
         self.view_outerMedal.clipsToBounds = true
         
         self.vmedal.layer.cornerRadius = 16
@@ -84,31 +84,31 @@ class CongratsBSVC: UIViewController {
         self.view_performance_nodata.layer.cornerRadius = 16
         self.view_fluke.layer.cornerRadius = 10
         
-        self.ltestName.font = UIFont(name: "Poppins-Regular", size: 12)
-        self.ldate.font = UIFont(name: "Poppins-Regular", size: 12)
-        self.lcongrats.font = UIFont(name: "Poppins-Medium", size: 16)
-        self.learnedPoints.font = UIFont(name: "Poppins-SemiBold", size: 32)
-        self.lstaticEarnedPoints.font = UIFont(name: "Poppins-Regular", size: 14)
-        self.lstaticPMultiplier.font = UIFont(name: "Poppins-Regular", size: 12)
-        self.lmultiplier.font = UIFont(name: "Poppins-SemiBold", size: 18)
-        self.lstaticMultiplierPoints.font = UIFont(name: "Poppins-Regular", size: 12)
-        self.lstaticParti.font = UIFont(name: "Poppins-Regular", size: 12)
-        self.lstaticPerform.font = UIFont(name: "Poppins-Regular", size: 12)
-        self.lpartiPoints.font = UIFont(name: "Poppins-SemiBold", size: 24)
-        self.lperformPoints.font = UIFont(name: "Poppins-SemiBold", size: 24)
-        self.lperformPointper.font = UIFont(name: "Poppins-Medium", size: 12)
-        self.lperfomQuestAttepmt.font = UIFont(name: "Poppins-Medium", size: 12)
-        self.lpartiPointper.font = UIFont(name: "Poppins-Medium", size: 12)
-        self.lpartiQuestAttepmt.font = UIFont(name: "Poppins-Medium", size: 12)
-        self.bclose.titleLabel?.font = UIFont(name: "Poppins-Regular", size: 14)
+        self.ltestName.font = UIFont(name: "Inter-Regular", size: 12)
+        self.ldate.font = UIFont(name: "Inter-Regular", size: 12)
+        self.lcongrats.font = UIFont(name: "Inter-Medium", size: 16)
+        self.learnedPoints.font = UIFont(name: "Inter-SemiBold", size: 32)
+        self.lstaticEarnedPoints.font = UIFont(name: "Inter-Regular", size: 14)
+        self.lstaticPMultiplier.font = UIFont(name: "Inter-Regular", size: 12)
+        self.lmultiplier.font = UIFont(name: "Inter-SemiBold", size: 18)
+        self.lstaticMultiplierPoints.font = UIFont(name: "Inter-Regular", size: 12)
+        self.lstaticParti.font = UIFont(name: "Inter-Regular", size: 12)
+        self.lstaticPerform.font = UIFont(name: "Inter-Regular", size: 12)
+        self.lpartiPoints.font = UIFont(name: "Inter-SemiBold", size: 24)
+        self.lperformPoints.font = UIFont(name: "Inter-SemiBold", size: 24)
+        self.lperformPointper.font = UIFont(name: "Inter-Medium", size: 12)
+        self.lperfomQuestAttepmt.font = UIFont(name: "Inter-Medium", size: 12)
+        self.lpartiPointper.font = UIFont(name: "Inter-Medium", size: 12)
+        self.lpartiQuestAttepmt.font = UIFont(name: "Inter-Medium", size: 12)
+        self.bclose.titleLabel?.font = UIFont(name: "Inter-Regular", size: 14)
         
-        self.lper_nodata.font = UIFont(name: "Poppins-Regular", size: 14)
-        self.lawaits_nodata.font = UIFont(name: "Poppins-Regular", size: 12)
-        self.lfluke.font = UIFont(name: "Poppins-Regular", size: 12)
+        self.lper_nodata.font = UIFont(name: "Inter-Regular", size: 14)
+        self.lawaits_nodata.font = UIFont(name: "Inter-Regular", size: 12)
+        self.lfluke.font = UIFont(name: "Inter-Regular", size: 12)
         
-        self.lstaticInitiation.font = UIFont(name: "Poppins-Regular", size: 14)
-        self.lInitiationPoints.font = UIFont(name: "Poppins-SemiBold", size: 18)
-        self.lstaticInitiationPoints.font = UIFont(name: "Poppins-Regular", size: 14)
+        self.lstaticInitiation.font = UIFont(name: "Inter-Regular", size: 14)
+        self.lInitiationPoints.font = UIFont(name: "Inter-SemiBold", size: 18)
+        self.lstaticInitiationPoints.font = UIFont(name: "Inter-Regular", size: 14)
         
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             self.vmedal.applyGradientTopLeftToBottomRight(colors: [UIColor(hexString: "#1A2B63"), UIColor(hexString: "#3557C9")])

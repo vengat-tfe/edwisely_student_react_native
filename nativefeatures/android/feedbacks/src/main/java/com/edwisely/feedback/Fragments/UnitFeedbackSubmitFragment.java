@@ -8,6 +8,8 @@ import android.text.method.ScrollingMovementMethod;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
+
+import com.edwisely.core.utils.BrandTheme;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
@@ -107,6 +109,7 @@ public class UnitFeedbackSubmitFragment extends BaseFragment {
             }
         });
 
+        BrandTheme.tintButton(binding.tvSubmit);
         binding.tvSubmit.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {

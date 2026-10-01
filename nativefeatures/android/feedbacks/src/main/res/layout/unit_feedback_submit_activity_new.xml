@@ -33,7 +33,7 @@
             android:layout_centerVertical="true"
             android:layout_toEndOf="@id/iv_header_back"
             android:layout_marginEnd="10dp"
-            android:fontFamily="@font/sfuitext_medium"
+            android:fontFamily="@font/inter_medium"
             android:gravity="center_vertical|start"
             android:text="Subject (Unit)"
             android:textColor="@color/black"
@@ -57,7 +57,7 @@
             android:id="@+id/tv_faculty_name"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:fontFamily="@font/sfuitext_medium"
+            android:fontFamily="@font/inter_medium"
             android:text="Faculty name"
             android:textColor="@color/black"
             android:textSize="13sp" />
@@ -87,7 +87,7 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
             android:layout_marginEnd="10dp"
-            android:fontFamily="@font/sfuitext_medium"
+            android:fontFamily="@font/inter_medium"
             android:text="Thanks for submitting the feedback!"
             android:textColor="@color/black"
             android:textSize="16sp" />
@@ -110,7 +110,7 @@
             android:layout_height="wrap_content"
             android:drawableStart="@drawable/ic_topic_info"
             android:drawablePadding="5dp"
-            android:fontFamily="@font/sfui_family"
+            android:fontFamily="@font/inter_family"
             android:gravity="center_vertical"
             android:padding="5dp"
             android:text="Each question is auto-submitted once the rating is given, and rating can only be given twice for a question"
@@ -142,7 +142,7 @@
             android:textAppearance="?android:attr/textAppearanceMedium"
             android:textColor="@color/black"
             android:visibility="invisible"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
     </RelativeLayout>
 
 </LinearLayout>

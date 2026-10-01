@@ -15,7 +15,7 @@
         android:textColor="@color/dark_gray"
         android:textSize="13sp"
         android:gravity="center_vertical"
-        app:fontFamily="@font/sfuitext_medium"
+        app:fontFamily="@font/inter_medium"
         android:text="Your answer" />
 </LinearLayout>
 

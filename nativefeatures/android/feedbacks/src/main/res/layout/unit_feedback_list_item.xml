@@ -23,7 +23,7 @@
             android:id="@+id/tv_feedback_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fontFamily="@font/sfui_family"
+            android:fontFamily="@font/inter_family"
             android:gravity="start"
             android:text="Feedback title"
             android:textColor="@color/black"
@@ -37,7 +37,7 @@
             android:textColor="@color/gray"
             android:layout_marginTop="6dp"
             android:textSize="13sp"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
 
         <androidx.appcompat.widget.AppCompatTextView
             android:id="@+id/tv_from_date"
@@ -47,7 +47,7 @@
             android:layout_marginTop="6dp"
             android:textColor="@color/gray"
             android:textSize="13sp"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
 
         <androidx.appcompat.widget.AppCompatTextView
             android:id="@+id/tv_to_date"
@@ -57,7 +57,7 @@
             android:text="To Date"
             android:textColor="@color/gray"
             android:textSize="13sp"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
 
         <androidx.appcompat.widget.AppCompatTextView
             android:id="@+id/tv_give_feedback"
@@ -72,8 +72,8 @@
             android:paddingEnd="11dp"
             android:paddingBottom="5dp"
             android:text="Give Feedback"
-            android:textColor="@color/black"
+            android:textColor="@color/white"
             android:textSize="14sp"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
     </LinearLayout>
 </androidx.cardview.widget.CardView>

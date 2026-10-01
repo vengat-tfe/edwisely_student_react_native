@@ -4,13 +4,14 @@
 //
 //  Small UIKit extensions the ported screens call, each lifted from wherever it
 //  happened to live in the legacy app:
-//    - UIFont.font(weight:size:)            Remedial Path 2/UIFont.swift (Poppins only)
+//    - UIFont.font(weight:size:)            Remedial Path 2/UIFont.swift (now Inter)
 //    - hideKeyboardWhenTappedAround()        Supporting_Files/Extensions/Extentions.swift:747
 //    - applyGradientTopLeftToBottomRight()   Features/WeeklyChallenge/WCChatView/ChatViewTableVC.swift:156
 //    - newJSONDecoder()                      Features/College/Model_Classes/College.swift:339
 //
 
 import UIKit
+import NativeFeaturesCommon
 
 // MARK: - Fonts
 
@@ -24,11 +25,14 @@ enum Wgt {
 
 extension UIFont {
     static func font(weight: Wgt, size: CGFloat) -> UIFont {
+        // INTER — the same family the React Native app uses (assets/fonts/Inter_*.ttf, registered
+        // app-wide in UIAppFonts by the expo-font config plugin), so these native screens read as
+        // part of the app. These are the files' POSTSCRIPT names, which is what UIFont(name:) wants.
         let name: String
         switch weight {
-        case .regular_400: name = "Poppins-Regular"
-        case .medium_500: name = "Poppins-Medium"
-        case .semiBold_600: name = "Poppins-SemiBold"
+        case .regular_400: name = "Inter-Regular"
+        case .medium_500: name = "Inter-Medium"
+        case .semiBold_600: name = "Inter-SemiBold"
         }
         // PORT EDIT: the legacy fallback was `.black` weight, which rendered a missing
         // font as heavy bold text. Fall back to the matching system weight instead.
@@ -78,4 +82,21 @@ func newJSONDecoder() -> JSONDecoder {
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
     return decoder
+}
+
+// MARK: - Brand
+
+extension UIButton {
+    /// Paint an action button — Start / Give Feedback / Submit / Done — in the host app's primary
+    /// colour, which JS pushes over the bridge on setSession (`NFConfig.primaryColorHex`). Nothing
+    /// brand-specific is baked in here: the pod ships for every white-label brand.
+    ///
+    /// Mirrors `BrandTheme.tintButton` on the Android side so the two platforms agree.
+    func applyBrandPrimary() {
+        backgroundColor = UIColor(hexString: appPrimaryColor)
+        setTitleColor(.white, for: .normal)
+        // Some of these were outlined (white fill + coloured border) in the xib/storyboard; a
+        // filled button is what the RN app uses, so drop any border the nib set.
+        layer.borderWidth = 0
+    }
 }

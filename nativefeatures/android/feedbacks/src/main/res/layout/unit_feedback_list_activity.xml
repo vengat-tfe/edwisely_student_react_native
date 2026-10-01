@@ -35,7 +35,7 @@
             android:text="Unit Level Feedback"
             android:textColor="@color/black"
             android:textSize="15sp"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
 
     </RelativeLayout>
 
@@ -57,7 +57,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginEnd="10dp"
-            android:fontFamily="@font/sfuitext_medium"
+            android:fontFamily="@font/inter_medium"
             android:gravity="center_vertical|start"
             android:text="Subject (Unit)"
             android:textColor="@color/black"
@@ -95,7 +95,7 @@
             android:textAppearance="?android:attr/textAppearanceMedium"
             android:textColor="@color/black"
             android:visibility="invisible"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
     </RelativeLayout>
 
 </LinearLayout>

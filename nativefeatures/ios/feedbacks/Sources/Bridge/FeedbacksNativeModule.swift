@@ -286,10 +286,38 @@ final class FeedbacksNativeModule: RCTEventEmitter {
         // weak — the nav controller holds the delegate too.
         nav.transitioningDelegate = NFPushTransitionDelegate.shared
         nav.fbTransitionDelegate = NFPushTransitionDelegate.shared
+        Self.applyDarkStatusBar()
         presenter.present(nav, animated: true) {
             if !keepLoader { ProgressView.shared.hideProgressView() }
             resolve(nil)
         }
+    }
+
+    // MARK: - Status bar
+
+    /// ⚠️ PLATFORM: iOS-only — the twin of Android's `BaseActivity.applyStatusBarColor()`.
+    ///
+    /// Every feedback screen is white, so the bar needs DARK content. It does not get it on its
+    /// own: Expo sets `UIViewControllerBasedStatusBarAppearance` to NO (React Native owns the bar
+    /// app-wide via SystemBars), which means a `preferredStatusBarStyle` override on these view
+    /// controllers is ignored, and whatever style the launching RN route set — `light`, i.e. white
+    /// icons, on any of the plum-header routes — stays put over the white flow. White on white.
+    ///
+    /// The app-level setter is the only lever left while that Info.plist key is NO; it is
+    /// deprecated but is exactly what the key keeps alive, so the warning is expected here.
+    private static var styleBeforeFlow: UIStatusBarStyle?
+
+    fileprivate static func applyDarkStatusBar() {
+        if styleBeforeFlow == nil { styleBeforeFlow = UIApplication.shared.statusBarStyle }
+        UIApplication.shared.setStatusBarStyle(.darkContent, animated: false)
+    }
+
+    /// Hand the bar back to React Native; its own `syncStatusBar` re-asserts the style on the next
+    /// navigation change anyway, this just avoids a dark-on-plum frame in between.
+    fileprivate static func restoreStatusBar() {
+        guard let previous = styleBeforeFlow else { return }
+        UIApplication.shared.setStatusBarStyle(previous, animated: false)
+        styleBeforeFlow = nil
     }
 
     // MARK: - Helpers
@@ -338,6 +366,7 @@ final class FBHostNavigationController: UINavigationController {
         // The semester list turns the idle timer off (legacy behaviour, so the screen
         // doesn't lock mid-feedback); the legacy app never turned it back on.
         UIApplication.shared.isIdleTimerDisabled = false
+        FeedbacksNativeModule.restoreStatusBar()
         dismiss(animated: animated) { FeedbacksNativeModule.emitClosed() }
     }
 }

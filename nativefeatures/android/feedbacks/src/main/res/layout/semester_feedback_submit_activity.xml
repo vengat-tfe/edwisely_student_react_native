@@ -36,7 +36,7 @@
             android:text="Semester Feedback"
             android:textColor="@color/black"
             android:textSize="14sp"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
 
     </RelativeLayout>
 
@@ -60,7 +60,7 @@
             android:text="Semester Feedback"
             android:textColor="@color/black_tick"
             android:textSize="12sp"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
 
     </LinearLayout>
 
@@ -90,7 +90,7 @@
             android:text="Next"
             android:textColor="@color/white"
             android:textSize="16sp"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
 
         <androidx.appcompat.widget.AppCompatTextView
             android:id="@+id/tv_empty"
@@ -102,7 +102,7 @@
             android:text="Data not available!"
             android:textAppearance="?android:attr/textAppearanceMedium"
             android:textColor="@color/feedback_accent"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
 
     </RelativeLayout>
 </LinearLayout>

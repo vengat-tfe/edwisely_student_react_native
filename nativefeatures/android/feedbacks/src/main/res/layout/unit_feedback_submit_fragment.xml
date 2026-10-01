@@ -22,7 +22,7 @@
             android:id="@+id/tv_feedback_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fontFamily="@font/sfuitext_medium"
+            android:fontFamily="@font/inter_medium"
             android:gravity="start"
             android:lineSpacingExtra="15dp"
             android:verticalScrollbarPosition="right"
@@ -71,8 +71,8 @@
             android:paddingEnd="11dp"
             android:paddingBottom="5dp"
             android:text="Submit"
-            android:textColor="@color/black"
+            android:textColor="@color/white"
             android:textSize="16sp"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
     </RelativeLayout>
 </LinearLayout>

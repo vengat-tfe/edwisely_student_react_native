@@ -36,7 +36,7 @@
             android:text="Semester Feedback"
             android:textColor="@color/black"
             android:textSize="14sp"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
 
     </RelativeLayout>
 
@@ -62,7 +62,7 @@
             android:text="Data not available!"
             android:textAppearance="?android:attr/textAppearanceMedium"
             android:textColor="@color/feedback_accent"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
 
     </RelativeLayout>
 </LinearLayout>

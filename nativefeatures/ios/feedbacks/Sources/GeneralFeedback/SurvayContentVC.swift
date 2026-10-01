@@ -48,6 +48,8 @@ class SurvayContentVC: UIViewController,UITableViewDataSource,UITableViewDelegat
         self.mTableView.rowHeight = 40
         self.mTableView.estimatedRowHeight = UITableView.automaticDimension
         
+        mSubmitButton.applyBrandPrimary()
+
         let data = questions[pageIndex]
         mQuestionLabel.text = data.name
     }

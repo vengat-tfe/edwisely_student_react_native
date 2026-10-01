@@ -130,11 +130,12 @@ const FEATURES = [
       dataBinding: true,
     },
     /**
-     * Roboto is what the legacy storyboard/xibs set (Roboto-Regular/-Medium) and what
-     * the semester list sets in code (Roboto-Medium/-Bold). Poppins (UIFont.font(weight:)
-     * and the Congrats sheet) is already shipped + registered by course registration.
+     * Empty on purpose. These screens used to ship their own Roboto (and borrow course
+     * registration's Poppins); they now use INTER — the app's own family, already embedded
+     * and registered under UIAppFonts by the expo-font plugin in app.config.ts. Shipping a
+     * second copy here would register the same faces twice, so the pod carries no fonts.
      */
-    fonts: ['Roboto-Regular.ttf', 'Roboto-Medium.ttf', 'Roboto-Bold.ttf'],
+    fonts: [],
     /**
      * Third-party modules the storyboard/xibs legitimately name in `customModule`
      * (CosmosView, SteppableSlider, LottieAnimationView). Every OTHER customModule must

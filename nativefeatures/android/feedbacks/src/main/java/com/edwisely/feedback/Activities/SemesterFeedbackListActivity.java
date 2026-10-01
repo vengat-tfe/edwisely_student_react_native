@@ -256,18 +256,9 @@ public class SemesterFeedbackListActivity extends BaseActivity implements
 
     @Override
     public void onBackPressed() {
-//        finish();
-        boolean allSubmitted = true;
-        for (int i = 0; i < models.size(); i++) {
-            if (models.get(i).getSubmitted() == 0) {
-                allSubmitted = false;
-                break;
-            }
-        }
-        if(allSubmitted){
-            finish();
-        }else{
-            DialogUtils.showNotifyDialog(context, "Please submit your feedback for all the subjects!", null);
-        }
+        // Leaving is always allowed. This used to block the student behind a "Please submit your
+        // feedback for all the subjects!" dialog with no way out — the only exit from the flow is
+        // this back press, so the dialog trapped them on the screen.
+        super.onBackPressed();
     }
 }

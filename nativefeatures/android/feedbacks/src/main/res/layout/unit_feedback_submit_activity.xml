@@ -37,7 +37,7 @@
             android:text="Unit Level Feedback"
             android:textColor="@color/black"
             android:textSize="14sp"
-            app:fontFamily="@font/sfui_family" />
+            app:fontFamily="@font/inter_family" />
 
     </RelativeLayout>
     <LinearLayout
@@ -61,7 +61,7 @@
                 android:id="@+id/tv_subject"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:fontFamily="@font/sfuitext_medium"
+                android:fontFamily="@font/inter_medium"
                 android:text="Subject (Unit)"
                 android:textColor="@color/black"
                 android:textSize="14sp" />
@@ -71,7 +71,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:fontFamily="@font/sfuitext_medium"
+                android:fontFamily="@font/inter_medium"
                 android:text="Faculty name"
                 android:textColor="@color/black"
                 android:textSize="12sp" />
@@ -102,7 +102,7 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
             android:layout_marginEnd="10dp"
-            android:fontFamily="@font/sfuitext_medium"
+            android:fontFamily="@font/inter_medium"
             android:text="Thanks for submitting the feedback!"
             android:textColor="@color/black"
             android:textSize="16sp" />
@@ -151,7 +151,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:fontFamily="@font/sfui_family"
+                android:fontFamily="@font/inter_family"
                 android:padding="15dp"
                 android:text="*) Maximum 2 attempts per question allowed"
                 android:textColor="@color/gray"

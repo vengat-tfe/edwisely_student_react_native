@@ -5,9 +5,9 @@
 //  The ONLY globals from the legacy Constants.swift / Fonts.swift / UIFont.swift that
 //  the ported Feedback screens reference. Values are the legacy ones verbatim.
 //
-//  Font names must match the .ttf files shipped in Resources/Fonts/ (Roboto) or by
-//  course registration (Poppins), all declared under UIAppFonts by
-//  plugins/withNativeFeatures.js. A wrong name is SILENT — UIFont(name:) returns nil.
+//  Font names are the POSTSCRIPT names of the Inter files the app already embeds
+//  (assets/fonts/Inter_*.ttf → UIAppFonts, via the expo-font config plugin) — the same
+//  family the React Native screens use. A wrong name is SILENT — UIFont(name:) returns nil.
 //
 
 import UIKit
@@ -30,10 +30,10 @@ let kAlertEdwisely = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayN
     ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
     ?? "Edwisely"
 
-// MARK: - Fonts (legacy Fonts.swift 14-15; files in Resources/Fonts/)
+// MARK: - Fonts (was Roboto; now Inter, matching the React Native app)
 
-let fontMedium = "Roboto-Medium"
-let fontBold = "Roboto-Bold"
+let fontMedium = "Inter-Medium"
+let fontBold = "Inter-Bold"
 
 // MARK: - Colours
 

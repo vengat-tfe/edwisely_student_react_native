@@ -26,6 +26,7 @@ class semesterFeedbackListTableVC: UITableViewCell {
         super.awakeFromNib()
         
         bstart.layer.cornerRadius = 16
+        bstart.applyBrandPrimary()
         
         mainView.layer.cornerRadius = 8
         mainView.layer.shadowColor = UIColor.black.withAlphaComponent(0.4).cgColor

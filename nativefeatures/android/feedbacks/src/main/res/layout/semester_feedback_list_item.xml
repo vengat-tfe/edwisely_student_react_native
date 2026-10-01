@@ -31,7 +31,7 @@
                     android:id="@+id/tv_title"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:fontFamily="@font/sfuitext_medium"
+                    android:fontFamily="@font/inter_medium"
                     android:text="Title"
                     android:textColor="@color/black"
                     android:textSize="16sp" />
@@ -44,7 +44,7 @@
                     android:text="Description"
                     android:textColor="@color/dark_gray"
                     android:textSize="13sp"
-                    app:fontFamily="@font/sfui_family" />
+                    app:fontFamily="@font/inter_family" />
 
                 <androidx.appcompat.widget.AppCompatTextView
                     android:id="@+id/tv_status"
@@ -55,7 +55,7 @@
                     android:text="Submitted"
                     android:textColor="@color/dark_gray"
                     android:textSize="13sp"
-                    app:fontFamily="@font/sfuitext_medium" />
+                    app:fontFamily="@font/inter_medium" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -78,7 +78,7 @@
                         android:text="Start"
                         android:textColor="@color/white"
                         android:textSize="11sp"
-                        app:fontFamily="@font/sfui_family" />
+                        app:fontFamily="@font/inter_family" />
 
                 </LinearLayout>
 

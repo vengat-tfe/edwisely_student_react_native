@@ -42,8 +42,7 @@ class semesterFeedbackQuestionVC: UIViewController {
         super.viewDidLoad()
         
         ltitle.text = titleText
-        bsubmit.backgroundColor = UIColor(hexString: "#F50951")
-        bsubmit.setTitleColor(UIColor.white, for: .normal)
+        bsubmit.applyBrandPrimary()
         bsubmit.titleLabel?.font = UIFont.font(weight: .medium_500, size: 14)
         
         hideKeyboardWhenTappedAround()

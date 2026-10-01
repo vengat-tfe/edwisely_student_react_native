@@ -3,6 +3,8 @@ package com.edwisely.feedback.Adapters;
 import android.text.Html;
 import android.view.LayoutInflater;
 import android.view.View;
+
+import com.edwisely.core.utils.BrandTheme;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
@@ -75,6 +77,7 @@ public class UnitFeedbackListAdapter extends RecyclerView.Adapter<UnitFeedbackLi
         holder.binding.tvToDate.setText(endDate);
 
         holder.binding.tvGiveFeedback.setTag(item.isCanPostFeedback());
+        BrandTheme.tintButton(holder.binding.tvGiveFeedback);
 
         if(item.isCanPostFeedback())
             holder.binding.tvGiveFeedback.setText("Give Feedback");

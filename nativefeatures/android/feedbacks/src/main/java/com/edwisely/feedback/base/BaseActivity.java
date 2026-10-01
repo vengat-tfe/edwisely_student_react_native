@@ -2,23 +2,18 @@ package com.edwisely.feedback.base;
 
 import android.content.Context;
 import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.os.Bundle;
-import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
-import android.widget.FrameLayout;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.graphics.ColorUtils;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
-import com.edwisely.core.config.ConfigValues;
 import com.edwisely.feedback.R;
+import com.edwisely.core.utils.BrandTheme;
 import com.edwisely.core.utils.Common_Functions;
 import com.edwisely.core.utils.Common_SharedPreferences;
 import com.edwisely.core.utils.MyProgressDialog;
@@ -49,106 +44,40 @@ public abstract class BaseActivity extends AppCompatActivity {
     }
 
     /**
-     * Tint the status bar with the app's primary colour (pushed in via setSession → the RN bridge)
-     * so the native feedback pages match the host app instead of showing the theme's white bar.
-     * Applied here in the shared base so every feedback Activity gets it. No-op when no colour was
-     * supplied (e.g. the standalone test harness) or the value can't be parsed.
+     * ⚠️ PLATFORM: Android-only — keep the status bar WHITE with DARK icons.
      *
-     * Only the ICON appearance is set here — the bar itself is painted in {@link #onContentChanged()},
-     * see the note there.
+     * The bar deliberately is NOT painted with the app's primary colour. What has to be set is the
+     * icon appearance: the window would otherwise keep whatever the host RN activity left behind
+     * (light icons for the app's dark purple header), and white icons on this flow's white bar are
+     * invisible. Dark icons is the only thing that makes the clock/battery readable here.
      */
     protected void applyStatusBarColor() {
-        Integer color = primaryColor();
-        if (color == null) return;
-        // Kept for pre-Android-15 devices, where this still paints the bar.
-        getWindow().setStatusBarColor(color);
-        // Keep the clock/battery icons legible: dark icons on a light bar, light on a dark bar.
-        boolean lightBar = ColorUtils.calculateLuminance(color) > 0.5;
+        // Still painted for pre-Android-15 devices; from 15 the window is edge-to-edge and this is
+        // a no-op, which is fine — these screens are white under the bar anyway.
+        getWindow().setStatusBarColor(Color.WHITE);
         WindowInsetsControllerCompat controller =
                 WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        controller.setAppearanceLightStatusBars(lightBar);
-    }
-
-    /** The host app's primary colour pushed in over the bridge, or null when unset/unparseable. */
-    private Integer primaryColor() {
-        String hex = ConfigValues.getPrimaryColorHex();
-        if (hex == null || hex.isEmpty()) return null;
-        try {
-            return Color.parseColor(hex);
-        } catch (Exception e) {
-            e.printStackTrace();
-            return null;
-        }
+        controller.setAppearanceLightStatusBars(true);
     }
 
     /**
-     * ⚠️ PLATFORM: Android-only — paints the status-bar strip and the header gradient ourselves.
-     *
-     * Why not just Window.setStatusBarColor(): this app targets SDK 36. From Android 15 edge-to-edge
-     * is enforced and setStatusBarColor() is a no-op; the theme's
-     * {@code android:windowOptOutEdgeToEdgeEnforcement} escape hatch is itself IGNORED once
-     * targetSdk >= 36. So the bar stayed the window's white while
-     * {@link #applyStatusBarColor()} had already switched the clock/battery to WHITE icons for a
-     * dark primary — white on white, i.e. an invisible status bar.
-     *
-     * These screens keep {@code fitsSystemWindows="true"}, so the layout is already inset below the
-     * bar; we only add an opaque strip of exactly the status-bar height on top of the content frame,
-     * and start the header's gradient from the same colour so the two blend.
-     *
-     * Runs on every setContentView, which is where the header view first exists (BaseActivity's
-     * onCreate runs BEFORE the subclass inflates its binding).
+     * Runs on every setContentView, which is where the header first exists (BaseActivity's onCreate
+     * runs BEFORE the subclass inflates its binding).
      */
     @Override
     public void onContentChanged() {
         super.onContentChanged();
-        Integer color = primaryColor();
-        if (color == null) return;
+        // The bar appearance is set per-activity: a native Activity started on top of the RN one
+        // inherits its window flags.
+        applyStatusBarColor();
         try {
-            paintStatusBarStrip(color);
-            paintHeaderGradient(color);
+            // Every action button across the three flows: Next/Submit (unit + subject) and Done
+            // (general). The per-row Start / Give Feedback buttons are tinted in their adapters.
+            BrandTheme.tintButton(findViewById(R.id.tv_submit));
+            BrandTheme.tintButton(findViewById(R.id.done));
         } catch (Exception e) {
             e.printStackTrace();
         }
-    }
-
-    private void paintStatusBarStrip(int color) {
-        ViewGroup content = findViewById(android.R.id.content);
-        if (content == null) return;
-        int height = statusBarHeight();
-        if (height <= 0) return;
-        // Only for the screens whose layout is inset below the bar (fitsSystemWindows). A screen
-        // that deliberately draws under the status bar would have its own top row covered.
-        View layout = content.getChildCount() > 0 ? content.getChildAt(0) : null;
-        if (layout == null || !layout.getFitsSystemWindows()) return;
-        View strip = content.findViewById(R.id.feedback_status_bar_strip);
-        if (strip == null) {
-            strip = new View(this);
-            strip.setId(R.id.feedback_status_bar_strip);
-            // Added last => drawn above the activity layout, which is padded out of this area anyway.
-            content.addView(strip, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, height, Gravity.TOP));
-        }
-        strip.setBackgroundColor(color);
-    }
-
-    /**
-     * Restart the header's top-to-bottom gradient from the brand colour. The static
-     * {@code @drawable/bg_action_bar} is only the fallback for the standalone harness — every
-     * header is the direct parent of {@code iv_header_back}.
-     */
-    private void paintHeaderGradient(int color) {
-        View back = findViewById(R.id.iv_header_back);
-        if (back == null || !(back.getParent() instanceof View)) return;
-        View header = (View) back.getParent();
-        header.setBackground(new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{color, Color.WHITE, Color.WHITE}));
-    }
-
-    /** The framework's own status-bar inset height; 0 when the platform doesn't report one. */
-    private int statusBarHeight() {
-        int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
-        return id > 0 ? getResources().getDimensionPixelSize(id) : 0;
     }
 
     /** Overridable hooks the flow activities implement (empty by default). */

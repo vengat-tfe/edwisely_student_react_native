@@ -29,6 +29,7 @@ class FeedBackTableVC: UITableViewCell {
         super.awakeFromNib()
         
         bfeedback.layer.cornerRadius = bfeedback.frame.size.height / 2
+        bfeedback.applyBrandPrimary()
 //        feedbackView.layer.shadowColor = UIColor.black.withAlphaComponent(0.2).cgColor
 //        feedbackView.layer.shadowOpacity = 0.4
 //        feedbackView.layer.shadowOffset = .zero

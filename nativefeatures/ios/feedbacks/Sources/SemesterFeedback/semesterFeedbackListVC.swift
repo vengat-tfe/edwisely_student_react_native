@@ -66,10 +66,10 @@ class semesterFeedbackListVC: UIViewController {
     }
     
     @IBAction func bback(_ sender: Any) {
-        if submittedIndex < feedback.count - 1 {
-            ShowAlertMessage(ErrorMessage:"Please submit all the feedback", title:"Alert!", view:self)
-            return
-        }
+        // PORT EDIT: leaving is always allowed. This used to block the student behind a
+        // "Please submit all the feedback" alert until every subject was done — and back is the
+        // only exit from the flow, so the alert trapped them on the screen. Same change as the
+        // Android side (SemesterFeedbackListActivity.onBackPressed).
         self.navigationController?.popViewController(animated: true)
     }
 }

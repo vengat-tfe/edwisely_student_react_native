@@ -4,6 +4,8 @@ import android.graphics.Color;
 import android.text.Html;
 import android.view.LayoutInflater;
 import android.view.View;
+
+import com.edwisely.core.utils.BrandTheme;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
@@ -58,6 +60,7 @@ public class SemesterFeedbackListAdapter extends RecyclerView.Adapter<SemesterFe
         SemesterFeedbackListModel item = items.get(position);
 
         holder.binding.tvTitle.setText(item.getTitle());
+        BrandTheme.tintButton(holder.binding.tvStart);
         // description is optional (the activity-wall / dashboard card sends only id/title/submitted),
         // so guard against null — Html.fromHtml(null) throws an NPE.
         String desc = item.getDescription();
