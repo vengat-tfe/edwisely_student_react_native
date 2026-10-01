@@ -373,7 +373,9 @@ extension semesterFeedbackQuestionVC: UITableViewDelegate, UITableViewDataSource
                 cell.lsliderCount.text = " \(Int(feedbackQuestions[indexPath.row].answer ?? 0)) "
                 cell.Slider.value = Float(feedbackQuestions[indexPath.row].answer ?? 0)
                 cell.Slider.numberOfSteps = (ratingScale ?? 0) + 1
-                cell.Slider.tintColor = UIColor(rgb: 0xCF2852)
+                // PORT EDIT: was a hard-coded crimson (0xCF2852) here and on the stars below —
+                // the brand colour now, matching Android's BrandTheme.tintRatingBar / tintSlider.
+                cell.Slider.tintColor = UIColor(hexString: appPrimaryColor)
                 //            cell.Slider.addTarget(self, action: #selector(sliderValueChanged(_:)), for: .valueChanged)
                 
             }else{
@@ -387,10 +389,10 @@ extension semesterFeedbackQuestionVC: UITableViewDelegate, UITableViewDataSource
                 cell.rateView.tag = indexPath.row
                 //            cell.rateView.didFinishTouchingCosmos = didFinishTouchingCosmos
                 cell.rateView.settings.totalStars = 5
-                cell.rateView.settings.filledColor = UIColor(rgb: 0xCF2852)
-                cell.rateView.settings.emptyBorderColor = UIColor(rgb: 0xCF2852)
+                cell.rateView.settings.filledColor = UIColor(hexString: appPrimaryColor)
+                cell.rateView.settings.emptyBorderColor = UIColor(hexString: appPrimaryColor)
                 cell.rateView.settings.emptyBorderWidth = 1.5
-                cell.rateView.settings.filledBorderColor = UIColor(rgb: 0xCF2852)
+                cell.rateView.settings.filledBorderColor = UIColor(hexString: appPrimaryColor)
                 cell.rateView.settings.emptyColor = .clear
                 cell.rateView.backgroundColor = .clear
                 cell.rateView.rating = Double(feedbackQuestions[indexPath.row].answer ?? 0)
@@ -578,7 +580,7 @@ extension semesterFeedbackQuestionVC: UICollectionViewDataSource,UICollectionVie
         if feedbackOption[indexPath.row].id == feedbackOption[indexPath.row].answer {
             
             cell.bradio.setImage(UIImage(named: "radio_button_checked"), for: .normal)
-            cell.bradio.tintColor = UIColor(rgb: 0xCF2852)
+            cell.bradio.tintColor = UIColor(hexString: appPrimaryColor)
             
         }else{
             

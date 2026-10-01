@@ -93,6 +93,7 @@ public class UnitFeedbackSubmitFragment extends BaseFragment {
         binding.tvFeedbackTitle.setText(Html.fromHtml(title));
         binding.tvFeedbackTitle.setMovementMethod(new ScrollingMovementMethod());
         binding.ratingBarFeedback.setNumberOfStars(quesDetails.getMaxScale());
+        BrandTheme.tintRatingBar(binding.ratingBarFeedback);
 
         double ratingBarValue;
         if (quesDetails.getValue() instanceof String)

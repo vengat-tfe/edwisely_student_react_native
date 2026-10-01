@@ -166,10 +166,10 @@ class SubjectFeedbackVC: UIViewController {
 //        }
 //        
 //        cell.rateView.settings.totalStars = facultyfeedbackQuestions[indexPath.row].maxScale ?? 0
-//        cell.rateView.settings.filledColor = UIColor(rgb: 0xCF2852)
-//        cell.rateView.settings.emptyBorderColor = UIColor(rgb: 0xCF2852)
+//        cell.rateView.settings.filledColor = UIColor(hexString: appPrimaryColor)
+//        cell.rateView.settings.emptyBorderColor = UIColor(hexString: appPrimaryColor)
 //        cell.rateView.settings.emptyBorderWidth = 1.5
-//        cell.rateView.settings.filledBorderColor = UIColor(rgb: 0xCF2852)
+//        cell.rateView.settings.filledBorderColor = UIColor(hexString: appPrimaryColor)
 //        cell.rateView.settings.emptyColor = .clear
 //        cell.rateView.backgroundColor = .clear
 //        cell.rateView.rating = facultyfeedbackQuestions[indexPath.row].rating ?? 0
@@ -275,10 +275,12 @@ extension SubjectFeedbackVC: UITableViewDelegate, UITableViewDataSource,UITextVi
         
         cell.rateView.tag = indexPath.row
         cell.rateView.settings.totalStars = facultyfeedbackQuestions[indexPath.row].maxScale ?? 0
-        cell.rateView.settings.filledColor = UIColor(rgb: 0xCF2852)
-        cell.rateView.settings.emptyBorderColor = UIColor(rgb: 0xCF2852)
+        // PORT EDIT: was a hard-coded crimson (0xCF2852). The stars read as the app's own
+        // colour now — same change as Android's BrandTheme.tintRatingBar.
+        cell.rateView.settings.filledColor = UIColor(hexString: appPrimaryColor)
+        cell.rateView.settings.emptyBorderColor = UIColor(hexString: appPrimaryColor)
         cell.rateView.settings.emptyBorderWidth = 1.5
-        cell.rateView.settings.filledBorderColor = UIColor(rgb: 0xCF2852)
+        cell.rateView.settings.filledBorderColor = UIColor(hexString: appPrimaryColor)
         cell.rateView.settings.emptyColor = .clear
         cell.rateView.backgroundColor = .clear
         cell.rateView.rating = facultyfeedbackQuestions[indexPath.row].rating ?? 0

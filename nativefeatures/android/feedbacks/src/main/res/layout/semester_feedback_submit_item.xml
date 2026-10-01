@@ -43,8 +43,8 @@
                     android:layout_height="wrap_content"
                     android:layout_gravity="center"
                     android:layout_margin="20dp"
-                    app:srb_borderColor="@color/header_bg_start"
-                    app:srb_fillColor="@color/header_bg_start"
+                    app:srb_borderColor="@color/feedback_primary"
+                    app:srb_fillColor="@color/feedback_primary"
                     app:srb_numberOfStars="5"
                     app:srb_rating="0"
                     app:srb_starsSeparation="35dp"
@@ -77,9 +77,9 @@
                     android:valueTo="10"
                     app:labelBehavior="gone"
                     app:labelStyle="@style/Widget.App.Tooltip"
-                    app:thumbColor="@color/header_bg_start"
+                    app:thumbColor="@color/feedback_primary"
                     app:tickColorInactive="#e7e7e7"
-                    app:trackColorActive="@color/chal_bg"
+                    app:trackColorActive="@color/feedback_primary"
                     app:trackColorInactive="#e7e7e7"
                     app:trackHeight="10dp" />
             </LinearLayout>

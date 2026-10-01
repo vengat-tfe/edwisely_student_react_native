@@ -9,6 +9,8 @@ import com.edwisely.core.utils.AppLog;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
+
+import com.edwisely.core.utils.BrandTheme;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
@@ -102,6 +104,8 @@ public class SemesterFeedbackSubmitAdapter extends RecyclerView.Adapter<Semester
 
         holder.binding.ratingBarFeedback.setVisibility(View.GONE);
         holder.binding.slider.setVisibility(View.GONE);
+        BrandTheme.tintRatingBar(holder.binding.ratingBarFeedback);
+        BrandTheme.tintSlider(holder.binding.slider);
 
         holder.binding.llRating.setVisibility(View.GONE);
         holder.binding.etAnswer.setVisibility(View.GONE);

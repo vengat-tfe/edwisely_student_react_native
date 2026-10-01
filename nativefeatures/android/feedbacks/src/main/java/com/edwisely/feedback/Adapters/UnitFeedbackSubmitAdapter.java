@@ -5,6 +5,8 @@ import android.graphics.Color;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
+
+import com.edwisely.core.utils.BrandTheme;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
@@ -63,6 +65,7 @@ public class UnitFeedbackSubmitAdapter extends RecyclerView.Adapter<UnitFeedback
         holder.binding.tvQues.setText(item.getQuestion());
 
         holder.binding.ratingBarFeedback.setNumberOfStars(item.getMaxScale());
+        BrandTheme.tintRatingBar(holder.binding.ratingBarFeedback);
 
         double ratingValue;
         if (item.getValue() instanceof String)
