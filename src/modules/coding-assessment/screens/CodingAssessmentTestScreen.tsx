@@ -1376,8 +1376,10 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   useEffect(() => {
     if (session?.autoSubmitted) {
       if (timerRef.current) clearInterval(timerRef.current);
-      // The attempt ended itself — logged before we navigate away, same as the web.
-      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false });
+      // The attempt ended itself — logged before we navigate away, same as the web. The
+      // REASON goes in extra_details: this path and the faculty-end one below share the single
+      // `autoSubmitTriggered` code, so without it the log can't say which ended the attempt.
+      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false, detail: 'TIMER_EXPIRED' });
       codingAssessmentApi
         .updateTestSubmissionType(session.numericTestId, 'timeout_submission')
         .catch(() => {});
@@ -1416,7 +1418,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       if (timerRef.current) clearInterval(timerRef.current);
       // Faculty ended/force-submitted the attempt — the student didn't submit it, so it goes
       // into the proctor log as an automatic submission, like the timer path above.
-      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false });
+      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false, detail: 'FACULTY_ENDED' });
       showToast(message);
       codingAssessmentApi
         .updateTestSubmissionType(session?.numericTestId ?? 0, submissionType)

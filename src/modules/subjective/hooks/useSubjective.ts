@@ -143,15 +143,27 @@ export const useUploadAnswerSheet = () =>
   });
 
 /** POST recordProctorAction — log a tab-switch / full-screen event; returns the
- *  cumulative counts so the screen can enforce the threshold. Silent. */
+ *  cumulative counts so the screen can enforce the threshold. Silent.
+ *  `extraDetails` is the canonical token saying WHICH detection/reason this event was (the
+ *  device-integrity family all shares the single `warningIssued` code). */
 export const useRecordProctorAction = () =>
   useMutation<
     SubjectiveEnvelope<ProctorActionResult>,
     ApiError,
-    { questionnaireId: number; action: ProctorAction; proctorEventId: number }
+    {
+      questionnaireId: number;
+      action: ProctorAction;
+      proctorEventId: number;
+      extraDetails?: string;
+    }
   >({
     mutationFn: (vars) =>
-      subjectiveApi.recordProctorAction(vars.questionnaireId, vars.action, vars.proctorEventId),
+      subjectiveApi.recordProctorAction(
+        vars.questionnaireId,
+        vars.action,
+        vars.proctorEventId,
+        vars.extraDetails,
+      ),
     meta: { silent: true },
   });
 

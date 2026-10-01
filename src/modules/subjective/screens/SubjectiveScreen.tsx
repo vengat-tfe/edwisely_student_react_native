@@ -34,6 +34,7 @@ import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg
 import { useQueryClient } from '@tanstack/react-query';
 
 import { ApiError, isOfflineError } from '@core/api';
+import { datadog } from '@core/datadog';
 import {
   ErrorState,
   ExamCallOverlay,
@@ -80,7 +81,9 @@ import {
   PERQ_FORMATS,
   PERQ_MAX_FILES,
   PERQ_MAX_SIZE_MB,
+  PROCTOR_DETAIL,
   PROCTOR_EVENT_CODE,
+  safeViolationMeta,
   VIOLATION_EVENT,
 } from '../data/exam';
 import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
@@ -560,7 +563,7 @@ const SubjectiveFlow = ({
   // Latest telemetry-event reporter (reportProctorEvent, defined below) behind a ref, so the
   // STABLE guard callbacks (handleViolation / handleLockdownLost, captured once on mount) can
   // report catalog events without being re-created.
-  const reportProctorEventRef = useRef<(code: ProctorEventCode) => void>(() => {});
+  const reportProctorEventRef = useRef<(code: ProctorEventCode, detail?: string) => void>(() => {});
   // ── Lockdown lost mid-exam (unpinned / Device Admin revoked / Guided Access ended) ──
   // `UNPINNED` self-heals (the guard re-pins immediately) → logged, never blocks. The other
   // two need the STUDENT to act, so the exam is blocked until it's restored.
@@ -572,9 +575,11 @@ const SubjectiveFlow = ({
       `[SEB][subjective] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
     );
     // Record it to the proctoring log: iOS Guided-Access exit has its own catalog code; the
-    // Android unpin / Device-Admin-revoked cases have none → warningIssued.
+    // Android unpin / Device-Admin-revoked cases have none → warningIssued, with WHICH of the
+    // two it was in extra_details.
     reportProctorEventRef.current(
       reason === 'GUIDED_ACCESS_OFF' ? 'guidedAccessExited' : 'warningIssued',
+      reason, // UNPINNED / DEVICE_ADMIN_OFF / GUIDED_ACCESS_OFF — already a canonical token
     );
     if (reason !== 'UNPINNED') setLockdownLost(reason);
   }, []);
@@ -613,8 +618,14 @@ const SubjectiveFlow = ({
   // ringer-silencing permission after the pre-flight passed. (Subjective's recordProctorAction
   // has no catalog code for this, so it's logged locally; the blocking overlay is the enforcement.)
   const permWatch = useExamPermissionWatch(screen === 'test', (perm) => {
-    // No dedicated catalog code for a revoked permission → warningIssued (faculty still sees it).
-    reportProctorEventRef.current('warningIssued');
+    // No dedicated catalog code for a revoked permission → warningIssued, with WHICH permission
+    // it was in extra_details.
+    reportProctorEventRef.current(
+      'warningIssued',
+      perm === 'DND'
+        ? PROCTOR_DETAIL.permissionRevokedDnd
+        : PROCTOR_DETAIL.permissionRevokedPhoneState,
+    );
     logger.info(
       `[SEB][subjective] permission revoked mid-exam: ${perm} → blocking + warningIssued`,
     );
@@ -645,6 +656,16 @@ const SubjectiveFlow = ({
 
   const handleViolation = useCallback((v: Violation) => {
     logger.info(`[SEB][subjective] violation: ${v.type}`);
+    // FULL-FIDELITY record — unthrottled, undeduped, with the SDK's own description/metadata.
+    // The proctor API keeps one event per code per throttle window, so this is the only
+    // complete, durable trace of what the device actually reported during the attempt.
+    datadog.rum.addAction('proctor_violation', {
+      type: v.type,
+      severity: v.severity,
+      description: v.description,
+      metadata: safeViolationMeta(v.metadata),
+      flow: 'subjective',
+    });
     if (v.type === 'APP_BACKGROUNDED') {
       reportTabRef.current();
     } else if (v.type === 'SPLIT_SCREEN_DETECTED' && forceFullscreenRef.current) {
@@ -657,7 +678,8 @@ const SubjectiveFlow = ({
       // Every OTHER SDK violation → its proctoring_events catalog code (or warningIssued), so
       // nothing detected on device is silently dropped from the proctoring log.
       const code = VIOLATION_EVENT[v.type];
-      if (code) reportProctorEventRef.current(code);
+      // The ViolationType itself IS the detail token — ~23 of these map onto `warningIssued`.
+      if (code) reportProctorEventRef.current(code, v.type);
     }
   }, []);
 
@@ -1301,18 +1323,23 @@ const SubjectiveFlow = ({
   // proctor_event_id from this test's catalog by the same code — skipping if the catalog lacks it
   // (an unknown id would 400). Suppressed entirely for unmonitored (open-book) tests, and
   // throttled per code so a chatty signal can't flood the API.
+  // `extraDetails` is the canonical token saying WHICH detection/reason this was — the
+  // ViolationType name for an SDK detection, or a PROCTOR_DETAIL constant. Without it the ~23
+  // device detections that share `warningIssued` are indistinguishable in the server log.
   const lastProctorAtRef = useRef<Map<string, number>>(new Map());
-  const reportProctorEvent = (eventCode: ProctorEventCode): void => {
+  const reportProctorEvent = (eventCode: ProctorEventCode, extraDetails = ''): void => {
     if (!exam.monitored) return;
     const proctorEventId = exam.proctorEventIds[eventCode];
     if (proctorEventId == null) {
-      logger.warn(`[subjective] no proctor_event_id for "${eventCode}" — skipping report`);
+      logger.warn(
+        `[subjective] no proctor_event_id for "${eventCode}" — skipping report (detail=${extraDetails || '-'})`,
+      );
       return;
     }
     const now = Date.now();
     if (now - (lastProctorAtRef.current.get(eventCode) ?? 0) < PROCTOR_THROTTLE_MS) return;
     lastProctorAtRef.current.set(eventCode, now);
-    recordProctor.mutate({ questionnaireId, action: eventCode, proctorEventId });
+    recordProctor.mutate({ questionnaireId, action: eventCode, proctorEventId, extraDetails });
   };
   reportProctorEventRef.current = reportProctorEvent;
 
@@ -1421,8 +1448,9 @@ const SubjectiveFlow = ({
     if (count > threshold) {
       logger.info('[SEB][subjective] tab-switch limit exceeded → auto-submit');
       enforcedRef.current = true;
-      // Log the policy-driven automatic submission to the proctoring record.
-      reportProctorEvent('autoSubmitTriggered');
+      // Log the policy-driven automatic submission to the proctoring record, with WHY — every
+      // auto-submit path shares the one `autoSubmitTriggered` code.
+      reportProctorEvent('autoSubmitTriggered', PROCTOR_DETAIL.tabSwitchLimit);
       showAlert(
         `You've left the test ${count} times, exceeding the allowed limit of ${threshold}. Your test has been submitted automatically.`,
         undefined,
@@ -1445,7 +1473,7 @@ const SubjectiveFlow = ({
     if (callAnsweredRef.current) return;
     callAnsweredRef.current = true;
     logger.info('[SEB][subjective] phone call answered → count as tab-away');
-    reportProctorEvent('warningIssued'); // proctoring log: "phone call answered"
+    reportProctorEvent('warningIssued', 'PHONE_CALL_DETECTED'); // proctoring log: call answered
     tabAwayRef.current += 1;
     enforceTabAway(tabAwayRef.current);
     sendProctorAction('tab_switch'); // server-side count (reconciles the threshold)

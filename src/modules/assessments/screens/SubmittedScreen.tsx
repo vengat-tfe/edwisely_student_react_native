@@ -42,6 +42,8 @@ export const SubmittedScreen = (): JSX.Element => {
     clear(params.testId);
     return log;
   });
+  // Occurrences across all rows (each row carries its own count since the collapse).
+  const logTotal = proctorLog.reduce((n, e) => n + (e.count ?? 1), 0);
 
   return (
     <View style={styles.screen}>
@@ -89,16 +91,26 @@ export const SubmittedScreen = (): JSX.Element => {
             <View style={styles.logHead}>
               <Icon.shield size={15} color={T.muted} />
               <Text style={styles.logLabel}>PROCTORING LOG</Text>
+              {/* TOTAL occurrences, not rows — rows are collapsed by label, so counting rows
+                  would under-report an attempt where one condition fired 100 times. */}
               <Text style={styles.logCount}>
-                {proctorLog.length} event{proctorLog.length !== 1 ? 's' : ''}
+                {logTotal} event{logTotal !== 1 ? 's' : ''}
               </Text>
             </View>
+            {/* Rows are collapsed by label and ordered most-recent-first (see appendLog): a
+                condition that keeps being detected is ONE row whose count rises and that moves
+                back to the top, not hundreds of identical lines. `×N` and the "from" time only
+                appear once it has actually repeated. */}
             {proctorLog.map((e, i) => (
               <View key={i} style={styles.logRow}>
                 <View style={styles.logDot} />
                 <Text style={styles.logMsg} numberOfLines={1}>
                   {e.label}
+                  {(e.count ?? 1) > 1 ? ` ×${e.count}` : ''}
                 </Text>
+                {/* Last-seen time only. A "first – last" range is stored (firstAt) but not shown
+                    here: this row is label + time on one line, and a range would ellipsize the
+                    label on a narrow phone. The faculty results screen has the room for it. */}
                 <Text style={styles.logAt}>{e.at}</Text>
               </View>
             ))}

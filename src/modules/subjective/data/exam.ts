@@ -62,6 +62,39 @@ export const VIOLATION_EVENT: Partial<Record<ViolationType, ProctorEventCode>> =
   VOIP_CALL_DETECTED: 'warningIssued',
 };
 
+/** Violation metadata with anything PRIVATE to the student stripped, for telemetry.
+ *
+ *  ⚠️ ClipboardGuard puts `contentPreview` — the first 100 characters of whatever is on the
+ *  student's CLIPBOARD — into an AI_CLIPBOARD_CONTENT violation's metadata. That must never
+ *  leave the device: it can hold a password, a message, anything they copied. The length and
+ *  source are kept (that's what the detection is about); the text is dropped. (Mirrors the
+ *  assessments module's safeViolationMeta — kept local so the modules stay independent.) */
+export const safeViolationMeta = (
+  meta?: Record<string, unknown>,
+): Record<string, unknown> | undefined => {
+  if (!meta || !('contentPreview' in meta)) return meta;
+  const { contentPreview: _dropped, ...rest } = meta;
+  return rest;
+};
+
+/** Canonical `extra_details` tokens for the reports that aren't an SDK violation (so they have
+ *  no ViolationType name to send). A violation sends its ViolationType verbatim; these cover the
+ *  rest. MATCHED SERVER-SIDE — keep the strings identical to the objective module's
+ *  PROCTOR_DETAIL and to the backend's list; never append free text. */
+export const PROCTOR_DETAIL = {
+  // autoSubmitTriggered — WHY the attempt was submitted for the student.
+  timerExpired: 'TIMER_EXPIRED',
+  tabSwitchLimit: 'TAB_SWITCH_LIMIT',
+  callAnswered: 'CALL_ANSWERED',
+  facultyEnded: 'FACULTY_ENDED',
+  // warningIssued — a proctoring permission revoked mid-exam (not a library violation).
+  permissionRevokedDnd: 'PERMISSION_REVOKED_DND',
+  permissionRevokedPhoneState: 'PERMISSION_REVOKED_PHONE_STATE',
+} as const;
+// Lockdown lost mid-exam sends the LockdownLostReason verbatim ('UNPINNED' / 'DEVICE_ADMIN_OFF'
+// / 'GUIDED_ACCESS_OFF') — they're already canonical tokens and say exactly which of the three
+// it was, which the catalog code alone can't (two of them share `warningIssued`).
+
 type BaseQuestion = Omit<Question, 'score'>;
 
 /** Per-question upload rules — STATIC (broader than the faculty one_go/bulk config).
