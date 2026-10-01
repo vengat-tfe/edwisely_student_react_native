@@ -6,6 +6,7 @@ import { mIni } from './projects';
 import type {
   RawCheckpoint,
   RawFaculties,
+  RawFacultyRef,
   RawGroup,
   RawGroupMember,
   RawInvitationEntry,
@@ -41,6 +42,46 @@ const iso = (s: string | null | undefined): string => (s ? s.replace(' ', 'T') :
 /** Any API string field → safe trimmed string ('' for null/undefined). */
 const str = (s: string | null | undefined): string => (s == null ? '' : String(s));
 const trimName = (s: string | null | undefined): string => str(s).replace(/\s+$/, '');
+
+/** `context_note` arrives either as plain text ("Edwisely") or as a JSON string such as
+ *  `{"note": "Edwisely"}` (the web / newer backend shape) — which rendered raw on the mentor
+ *  card, the nomination history and the edit form (ISS_29). Pull out the organisation (and a
+ *  title, if one was stored); anything that isn't a JSON object is used as-is. */
+const parseContextNote = (raw: string | null | undefined): { org: string; role: string } => {
+  const text = str(raw).trim();
+  if (!text.startsWith('{')) return { org: text, role: '' };
+  try {
+    const obj = JSON.parse(text) as Record<string, unknown>;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { org: text, role: '' };
+    const pick = (keys: string[]): string =>
+      keys
+        .map((k) => obj[k])
+        .map((v) => (typeof v === 'string' ? v.trim() : ''))
+        .find(Boolean) ?? '';
+    const org = pick([
+      'organisation',
+      'organization',
+      'org',
+      'affiliation',
+      'institution',
+      'company',
+      'note',
+      'context_note',
+    ]);
+    const role = pick(['title', 'role', 'designation']);
+    return { org, role };
+  } catch {
+    return { org: text, role: '' }; // looked like JSON but wasn't — show it untouched
+  }
+};
+
+/** A mentor's affiliation for display. Pool and assigned mentors carry it as a JSON string —
+ *  `{"role": "Faculty", "organisation": "Edwisely"}` — which rendered raw on the mentor card
+ *  and in the pool list. Show "Faculty · Edwisely" (web's format); plain text passes through. */
+const humanAffiliation = (raw: string | null | undefined): string => {
+  const { org, role } = parseContextNote(raw);
+  return [role, org].filter(Boolean).join(' · ');
+};
 
 /** mentoring_type string → MentorMode (or null = no mentor feature). */
 export const toMentorMode = (t: string): MentorMode | null => {
@@ -152,7 +193,7 @@ const adaptStepSub = (cp: RawCheckpoint): StepSub | undefined => {
       files: mapAttachments(cp),
       text: submissionText(cp),
       late: cp.submission?.is_late === 1,
-      submittedAt: cp.submission?.submitted_at,
+      submittedAt: iso(cp.submission?.submitted_at),
       rubricScores: adaptRubricScores(cp, rubric),
     };
   }
@@ -162,7 +203,7 @@ const adaptStepSub = (cp: RawCheckpoint): StepSub | undefined => {
       files: mapAttachments(cp),
       text: submissionText(cp),
       late: cp.submission.is_late === 1,
-      submittedAt: cp.submission.submitted_at,
+      submittedAt: iso(cp.submission.submitted_at),
     };
   }
   return undefined;
@@ -248,15 +289,64 @@ const attachSize = (raw: string | number | null | undefined): string => {
   return `${(raw / 1e6).toFixed(1)} MB`;
 };
 
+/** Human file name from what the API returns. `file_name` comes back URL-encoded
+ *  ("Screen%20Recording%202026-…"), and a name that was re-uploaded on a resubmit gets
+ *  encoded AGAIN ("%2520", shown as "%25") — ISS_22 / ISS_88. Decode repeatedly until it
+ *  stops changing (bounded; malformed sequences are left as they are). Showing the real
+ *  name also means a resubmit re-uploads it under that name instead of compounding the
+ *  encoding, and the by-name duplicate check can recognise the file. */
+const decodeFileName = (raw: string): string => {
+  let out = raw;
+  for (let i = 0; i < 3 && /%[0-9a-f]{2}/i.test(out); i++) {
+    try {
+      const next = decodeURIComponent(out);
+      if (next === out) break;
+      out = next;
+    } catch {
+      break;
+    }
+  }
+  return out.trim() || raw;
+};
+
 const mapAttachments = (cp: RawCheckpoint): ProjFile[] =>
   (cp.submission?.attachments ?? []).map((a) => {
     // Attachments are objects { file_name, file_size, url }; older payloads sent
     // bare URL strings — handle both.
     const url = typeof a === 'string' ? a : (a?.url ?? '');
-    const name = typeof a === 'string' ? fileNameFromUrl(a) : a?.file_name || fileNameFromUrl(url);
+    const name = decodeFileName(
+      typeof a === 'string' ? fileNameFromUrl(a) : a?.file_name || fileNameFromUrl(url),
+    );
     const size = typeof a === 'string' ? '' : attachSize(a?.file_size);
     return { name, size, uri: url };
   });
+
+/** Accepted formats → clean extensions ("pdf", "docx"). The API usually sends a string
+ *  array, but an empty/unset list has been seen as a Postgres literal "{}" (or "{pdf,docx}")
+ *  and elements carrying braces/quotes/dots — which rendered as ".{ }" (#105). Strip all of
+ *  that, drop blanks and duplicates. Empty = the checkpoint doesn't restrict formats. */
+const normFormats = (raw: RawCheckpoint['submission_formats']): string[] => {
+  const parts = Array.isArray(raw) ? raw.map((x) => str(x)) : [str(raw)];
+  const out = parts
+    .flatMap((x) => x.split(/[,\s]+/))
+    .map((x) =>
+      x
+        .replace(/[{}[\]"'.]/g, '')
+        .trim()
+        .toLowerCase(),
+    )
+    .filter(Boolean);
+  return [...new Set(out)];
+};
+
+// Fallback attachment limits, used only when a checkpoint doesn't carry its own.
+const DEFAULT_MAX_FILES = 5;
+const DEFAULT_MAX_MB = 25;
+/** A positive number from the API, else undefined (null / 0 / garbage → use the default). */
+const posNum = (v: unknown): number | undefined => {
+  const n = Number(v);
+  return v != null && Number.isFinite(n) && n > 0 ? n : undefined;
+};
 
 const adaptStep = (cp: RawCheckpoint): Step => ({
   id: String(cp.id),
@@ -264,9 +354,12 @@ const adaptStep = (cp: RawCheckpoint): Step => ({
   gate: cp.gated === 1,
   description: cp.description || '',
   dueISO: iso(cp.due_date),
-  formats: cp.submission_formats ?? [],
-  maxFiles: 5, // API has no per-step file cap
-  maxMB: 25, // API has no per-step size cap
+  formats: normFormats(cp.submission_formats),
+  // Faculty-configured per-checkpoint limits (max_files / max_size_mb). These were
+  // hard-coded to 5 files / 25 MB, so a checkpoint set to e.g. 1 file / 10 MB still showed
+  // and allowed 5 × 25 MB (ISS_19 / ISS_87). Defaults apply only when the API omits them.
+  maxFiles: posNum(cp.max_files) ?? DEFAULT_MAX_FILES,
+  maxMB: posNum(cp.max_size_mb) ?? DEFAULT_MAX_MB,
   maxMarks: cp.max_marks ?? 0,
   rubric: adaptRubric(cp), // best-effort; hides cleanly when absent/unknown shape
   sub: adaptStepSub(cp),
@@ -278,7 +371,7 @@ const adaptMentor = (
 ): Mentor => ({
   name: m.mentor_name || 'Mentor',
   role: m.mentor_type || 'Mentor',
-  affiliation: m.affiliation ?? undefined,
+  affiliation: humanAffiliation(m.affiliation) || undefined,
   email: str(m.email),
   // Source drives the card label + claim/change routing: a pool project's mentor is a
   // pool slot; a student-sourced one is a "bring your own" (external) mentor; otherwise
@@ -394,7 +487,7 @@ export const adaptPoolItem = (m: RawMentorPoolItem): MentorPoolItem => ({
   id: String(m.mentor_id),
   name: str(m.mentor_name),
   role: m.mentor_type || 'Mentor',
-  dept: m.affiliation ?? '',
+  dept: humanAffiliation(m.affiliation),
   email: '',
   capacity: m.capacity ?? (m.claimed ?? 0) + (m.available_slots ?? 0),
   taken: m.claimed ?? 0,
@@ -414,8 +507,7 @@ export const adaptStudents = (rows: RawStudent[]): Classmate[] =>
   }));
 
 // ── invitations → pending-invite banner ──
-export const adaptPendingInvite = (received: RawInvitationEntry[]): PendingInvite | null => {
-  const inv = received[0];
+const adaptOneInvite = (inv: RawInvitationEntry | undefined): PendingInvite | null => {
   if (!inv) return null;
   const inviterId = inv.invited_by?.student_id;
   // team_members includes the inviter — drop them so the invite card doesn't list them
@@ -439,6 +531,16 @@ export const adaptPendingInvite = (received: RawInvitationEntry[]): PendingInvit
   };
 };
 
+/** EVERY pending invitation the student has received (#89) — the backend returns them
+ *  all in `received`; the app used to read only `received[0]`, so a second group's
+ *  invite surfaced only after the first was declined. */
+export const adaptPendingInvites = (received: RawInvitationEntry[] | undefined): PendingInvite[] =>
+  (received ?? []).map(adaptOneInvite).filter((x): x is PendingInvite => x != null);
+
+/** First pending invitation, or null. */
+export const adaptPendingInvite = (received: RawInvitationEntry[]): PendingInvite | null =>
+  adaptPendingInvites(received)[0] ?? null;
+
 // ── sent invitations that were declined → the "Rejected" tile under the group card.
 // Only `sent` entries with a Rejected status qualify; each carries the invited student's
 // name and the reason they gave (decline_note, which may be empty). ──
@@ -447,26 +549,30 @@ export const adaptRejectedInvites = (sent: RawInvitationEntry[] | undefined): Re
     .filter((s) => (s?.status || '').toLowerCase() === 'rejected')
     .map((s) => ({
       name: str(s?.invited_student?.name) || 'Invited student',
+      roll: str(s?.invited_student?.roll_number).trim() || undefined,
       note: str(s?.decline_note).trim(),
     }));
 
-// ── get_faculties → College-tab directory (id + name only; dept = group label) ──
-export const adaptFaculties = (raw: RawFaculties): FacultyDir[] => [
-  ...(raw.same_dept ?? []).map((f) => ({
+// ── get_faculties → College-tab directory (id + name only) ──
+// V3 returns a FLAT array; the app only understood the old { same_dept, other_dept } split,
+// so the College tab always came up empty — "No college faculty are available" (#28 /
+// #106). Accept both: a flat list has no department grouping, so `dept` stays blank.
+export const adaptFaculties = (raw: RawFaculties): FacultyDir[] => {
+  const row = (f: RawFacultyRef, dept: string): FacultyDir => ({
     id: String(f.id),
-    name: str(f.name),
+    name: str(f.name).trim(),
     role: 'Faculty',
-    dept: 'Same department',
+    dept,
     email: '',
-  })),
-  ...(raw.other_dept ?? []).map((f) => ({
-    id: String(f.id),
-    name: str(f.name),
-    role: 'Faculty',
-    dept: 'Other department',
-    email: '',
-  })),
-];
+  });
+  const list = Array.isArray(raw)
+    ? raw.map((f) => row(f, ''))
+    : [
+        ...(raw?.same_dept ?? []).map((f) => row(f, 'Same department')),
+        ...(raw?.other_dept ?? []).map((f) => row(f, 'Other department')),
+      ];
+  return list.filter((f) => f.id && f.name);
+};
 
 // ── nominations → student-sourced mentor card. The active nomination is the most
 // recent one that isn't rejected (get_nominations returns newest first). An "Approved"
@@ -485,23 +591,29 @@ type NominationLike = {
   affiliation?: string | null;
 };
 const nomOrg = (n: NominationLike): string =>
-  str(n.context_note).trim() || str(n.affiliation).trim();
+  parseContextNote(n.context_note).org || str(n.affiliation).trim();
+const nomRole = (n: NominationLike): string =>
+  str(n.mentor_type).trim() || parseContextNote(n.context_note).role;
 const nomStatus = (s: string | null | undefined): 'pending' | 'approved' | 'rejected' => {
   const v = (s || '').toLowerCase();
   return v === 'approved' ? 'approved' : v === 'rejected' ? 'rejected' : 'pending';
 };
 
+/** The CURRENT mentor derived from nominations — the most recent APPROVED one only. Like web,
+ *  a still-pending (or declined) request is never shown as "your mentor": the card stays at
+ *  "No mentor yet" and the request appears in Nomination history with its status. */
 export const adaptNominationMentor = (noms: NominationLike[]): Mentor | null => {
-  const active = noms.find((n) => nomStatus(n.status) !== 'rejected');
+  const active = noms.find((n) => nomStatus(n.status) === 'approved');
   if (!active) return null;
   const org = nomOrg(active);
+  const role = nomRole(active);
   return {
     name: str(active.mentor_name) || 'Nominated mentor',
-    role: 'Nominated mentor',
+    role: role || 'Nominated mentor',
     affiliation: org || undefined,
     email: str(active.mentor_email),
     source: 'external',
-    status: nomStatus(active.status) === 'approved' ? 'confirmed' : 'pending',
+    status: 'confirmed',
   };
 };
 
@@ -510,7 +622,7 @@ export const adaptNominationMentor = (noms: NominationLike[]): Mentor | null => 
 export const adaptNominations = (noms: NominationLike[]): MentorNomination[] =>
   (noms ?? []).map((n) => {
     const org = nomOrg(n);
-    const role = str(n.mentor_type).trim();
+    const role = nomRole(n);
     return {
       name: str(n.mentor_name) || 'Nominated mentor',
       email: str(n.mentor_email) || undefined,

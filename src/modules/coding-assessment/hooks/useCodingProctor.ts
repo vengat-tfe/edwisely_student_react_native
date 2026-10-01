@@ -29,7 +29,16 @@ export interface ProctorReportOptions {
   throttle?: boolean;
 }
 
-export type ProctorReporter = (rep: CodingProctorReport, opts?: ProctorReportOptions) => void;
+export interface ProctorReportOptionsWithDetail extends ProctorReportOptions {
+  /** Overrides `rep.detail` for `extra_details` — used where only the caller knows WHICH
+   *  reason it was (e.g. the auto-submit path, which is shared by timer and faculty-end). */
+  detail?: string;
+}
+
+export type ProctorReporter = (
+  rep: CodingProctorReport,
+  opts?: ProctorReportOptionsWithDetail,
+) => void;
 
 /**
  * Returns a STABLE reporter — its identity never changes, so it can be passed to a memoized
@@ -70,6 +79,8 @@ export const useCodingProctor = (
       return;
     }
     lastAt.current.set(key, now);
-    void codingAssessmentApi.recordProctorAction(tid, rep.action, eventId).catch(() => {});
+    void codingAssessmentApi
+      .recordProctorAction(tid, rep.action, eventId, opts?.detail ?? rep.detail ?? '')
+      .catch(() => {});
   }, []);
 };

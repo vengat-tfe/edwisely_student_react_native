@@ -26,6 +26,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
+import { datadog } from '@core/datadog';
 import {
   ExamCallOverlay,
   GuidedAccessExamMarker,
@@ -52,9 +53,15 @@ import { useAppSelector } from '@store/hooks';
 
 import { Bar, PrimaryButton } from '../components';
 import { objErrorMessage, useObjectiveExam } from '../hooks/useObjectiveTest';
-import { appendObjProctorLog, labelForViolation } from '../proctorLog';
+import {
+  appendObjProctorLog,
+  isPolledViolation,
+  labelForViolation,
+  safeViolationMeta,
+} from '../proctorLog';
 import {
   PROCTOR_AUTO_SUBMIT,
+  PROCTOR_DETAIL,
   PROCTOR_MONITORING_STARTED,
   VIOLATION_PROCTOR,
   type ObjProctorReport,
@@ -160,7 +167,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const submitRef = useRef<(type: ObjSubmissionTypeValue, reason?: string) => void>(() => {});
   // Proctoring report sink — assigned in the proctoring block below (declared here so the
   // countdown/auto-submit paths above can call it).
-  const reportRef = useRef<(rep: ObjProctorReport) => void>(() => {});
+  const reportRef = useRef<(rep: ObjProctorReport, detail?: string) => void>(() => {});
   const ansRef = useRef(answers);
   ansRef.current = answers;
   const markRef = useRef(marked);
@@ -219,7 +226,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         if (s == null) return s;
         if (s <= 1) {
           if (timerIdRef.current) clearInterval(timerIdRef.current);
-          reportRef.current(PROCTOR_AUTO_SUBMIT);
+          reportRef.current(PROCTOR_AUTO_SUBMIT, PROCTOR_DETAIL.timerExpired);
           submitRef.current(ObjSubmissionType.timerExpired, 'Timer expired'); // auto-submit
           return 0;
         }
@@ -346,20 +353,36 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   //
   // `reportRef` holds the latest closure so the stable `onViolation` (passed to the guard on
   // mount) always sees current state.
+  // `detail` (→ `extra_details`) is the canonical token saying WHICH detection/reason this was:
+  // rep.detail by default (the ViolationType name), overridden where only the caller knows it —
+  // the auto-submit REASON, the revoked permission. Without it every device detection and every
+  // auto-submit path is an indistinguishable `warningIssued` / `autoSubmitTriggered` row.
   const lastReportRef = useRef<Map<string, number>>(new Map());
-  reportRef.current = (rep) => {
+  reportRef.current = (rep, detail) => {
     if (doneRef.current) return;
     // While faculty-PAUSED, proctoring is fully suspended (see exam.paused): no proctor-API updates,
     // so the student can background / switch / take a call without any of it being logged or counted.
     if (pausedRef.current) return;
     const eventId = details?.proctorEventIds[rep.eventCode];
-    if (eventId == null) return; // not in this test's catalog → not reportable
-    // Throttle per event_code so a chatty detector can't flood the API.
+    if (eventId == null) {
+      // Used to be a silent return. A test whose catalog is missing a code (e.g. `tabHidden`)
+      // drops those reports entirely while the LOCAL tab-switch count keeps rising — so the
+      // attempt can auto-submit with no tab_switch anywhere in the server log. Log it loudly
+      // (warn reaches Datadog; info doesn't) so that case is never invisible again.
+      logger.warn(
+        `[SEB][objective] no proctor_event_id for "${rep.eventCode}" — event NOT reported ` +
+          `(action=${rep.action} detail=${detail ?? rep.detail ?? '-'} test=${testId})`,
+      );
+      return;
+    }
+    // Throttle per event_code so a chatty detector can't flood the API. NOTE: the API therefore
+    // keeps at most one event per code per window — the UNTHROTTLED record is the Datadog action
+    // fired in onViolation, which is the one to read when diagnosing an attempt.
     const now = Date.now();
     const last = lastReportRef.current.get(rep.eventCode) ?? 0;
     if (now - last < PROCTOR_THROTTLE_MS) return;
     lastReportRef.current.set(rep.eventCode, now);
-    exam.recordProctor(rep.action, eventId);
+    exam.recordProctor(rep.action, eventId, detail ?? rep.detail);
   };
 
   // "Student left the exam" — the AWAY_VIOLATIONS family all mean the same thing, so they're
@@ -425,12 +448,21 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         (threshold > 0 ? ` / ${threshold}` : ' (unlimited)') +
         ` [${type}]`,
     );
+    // The COUNT is what decides the auto-submit, and it exists nowhere else: the proctor API
+    // returns no counts for objective, so this is the only record of how close the student was
+    // to the limit.
+    datadog.rum.addAction('proctor_tab_away', {
+      type,
+      count: tabCountRef.current,
+      threshold,
+      test_id: testId,
+    });
     // `tab_switch_threshold` = the number of switches ALLOWED (matches the web app). So the student
     // gets `threshold` free switches and the auto-submit fires on the NEXT one (count > threshold),
     // i.e. threshold 2 → allow 2, submit on the 3rd.
     if (threshold > 0 && tabCountRef.current > threshold) {
       logger.info('[SEB][objective] tab-switch limit exceeded → auto-submit');
-      reportRef.current(PROCTOR_AUTO_SUBMIT);
+      reportRef.current(PROCTOR_AUTO_SUBMIT, PROCTOR_DETAIL.tabSwitchLimit);
       submitRef.current(ObjSubmissionType.tabSwitch, 'Tab-switch limit exceeded');
     }
   };
@@ -442,6 +474,19 @@ export const ObjectiveExamScreen = (): JSX.Element => {
       logger.info(
         `[SEB][objective] violation: ${v.type}${monitoredRef.current ? '' : ' (open-book → ignored)'}`,
       );
+      // FULL-FIDELITY record of this violation — unthrottled, undeduped, and carrying the SDK's
+      // own description/metadata (which app, which service, which lockdown reason). The proctor
+      // API only keeps one event per code per throttle window, and the on-device log is wiped
+      // when the Submitted screen mounts, so this is the only complete and durable trace of an
+      // attempt. Read this first when diagnosing "why did the student get warnings".
+      datadog.rum.addAction('proctor_violation', {
+        type: v.type,
+        severity: v.severity,
+        description: v.description,
+        metadata: safeViolationMeta(v.metadata),
+        test_id: testId,
+        monitored: monitoredRef.current,
+      });
       // OPEN BOOK (proctoring.tabMonitored false) → detect nothing: no proctoring log, no
       // threshold, no auto-submit. The guard itself stays mounted so SCREENSHOT-BLOCKING still
       // applies (it needs no permission and isn't one of the mode controls).
@@ -454,7 +499,10 @@ export const ObjectiveExamScreen = (): JSX.Element => {
       // USB debug…) is reported straight to the proctoring log via its catalog code.
       if (AWAY_VIOLATIONS.has(v.type)) tabRef.current(v.type);
       else {
-        appendObjProctorLog(testId, labelForViolation(v.type)); // proctoring log (Submitted screen)
+        // `isPolledViolation` ⇒ the guard re-raises this every few seconds while the
+        // condition holds, so it collapses into one counted row. A discrete event (screenshot,
+        // back press) is never collapsed — each occurrence stays its own row.
+        appendObjProctorLog(testId, labelForViolation(v.type), isPolledViolation(v.type));
         reportRef.current(VIOLATION_PROCTOR[v.type]);
       }
     },
@@ -519,7 +567,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     );
     if (threshold > 0 && tabCountRef.current > threshold) {
       logger.info('[SEB][objective] tab-switch limit exceeded (call answered) → auto-submit');
-      reportRef.current(PROCTOR_AUTO_SUBMIT);
+      reportRef.current(PROCTOR_AUTO_SUBMIT, PROCTOR_DETAIL.callAnswered);
       submitRef.current(ObjSubmissionType.tabSwitch, 'Phone call answered during exam');
     }
   };
@@ -553,8 +601,12 @@ export const ObjectiveExamScreen = (): JSX.Element => {
       // Faculty-PAUSED → proctoring suspended: don't report or log a permission change (the block
       // overlay is also gated off while paused). Re-checked by the watchdog after resume.
       if (pausedRef.current) return;
-      // No dedicated catalog code → warningIssued (faculty still sees it; metadata carries which).
-      reportRef.current({ action: 'warningIssued', eventCode: 'warningIssued' });
+      // No dedicated catalog code → warningIssued, with WHICH permission in extra_details.
+      const detail =
+        perm === 'DND'
+          ? PROCTOR_DETAIL.permissionRevokedDnd
+          : PROCTOR_DETAIL.permissionRevokedPhoneState;
+      reportRef.current({ action: 'warningIssued', eventCode: 'warningIssued', detail }, detail);
       appendObjProctorLog(
         testId,
         perm === 'DND' ? 'Do Not Disturb access revoked' : 'Phone permission revoked',
@@ -613,7 +665,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         const next = capToDoe(Math.max(0, cur - away));
         if (next <= 0 && !doneRef.current) {
           if (timerIdRef.current) clearInterval(timerIdRef.current);
-          reportRef.current(PROCTOR_AUTO_SUBMIT);
+          // Distinct from the in-app tick: the clock ran out while the app was BACKGROUNDED and
+          // was only noticed on return, so the two cases are separable in the log.
+          reportRef.current(PROCTOR_AUTO_SUBMIT, PROCTOR_DETAIL.timerExpiredWhileAway);
           submitRef.current(ObjSubmissionType.timerExpired, 'Timer expired'); // auto-submit
         }
         return next;
@@ -629,7 +683,21 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     if (monitorRef.current || !details || secs == null) return;
     monitorRef.current = true;
     reportRef.current(PROCTOR_MONITORING_STARTED);
-  }, [details, secs]);
+    // Session context for incident analysis: the starting clock (so a later auto-submit can be
+    // checked against it), the thresholds that drive auto-submit, and WHICH event codes this
+    // test's catalog actually has — a missing code silently drops its events, so the catalog is
+    // part of the evidence. `extra_details` can't carry this (it's a server-matched token), so
+    // it goes to Datadog, which stamps platform + app version on every event itself.
+    datadog.rum.addAction('proctor_session_started', {
+      test_id: testId,
+      start_secs: secs,
+      monitored: details.proctoring.tabMonitored,
+      tab_switch_threshold: details.proctoring.tabSwitchThreshold,
+      doe: details.doe,
+      resume: details.resume,
+      catalog_codes: Object.keys(details.proctorEventIds).join(','),
+    });
+  }, [details, secs, testId]);
 
   // ── Realtime: live faculty control of this test (REALTIME.md) ────────────────
   // Both channels are subscribed only while the exam is live (`live`) and the screen is
@@ -662,7 +730,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
       facultyEndRef.current = true;
       setPaused(false); // never leave the pause overlay up over a submitting test
       showToast(note);
-      reportRef.current(PROCTOR_AUTO_SUBMIT);
+      reportRef.current(PROCTOR_AUTO_SUBMIT, PROCTOR_DETAIL.facultyEnded);
       void doSubmit(type, note, { facultyEnded: true, endedVariant: variant }).then(() => {
         // Only an OFFLINE abort leaves us in the test (doSubmit returns before starting) →
         // re-arm so a redelivery of the same event can try again.
@@ -930,6 +998,11 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         isExamEnding,
         // OPEN BOOK → no kiosk/screen-pinning at all (screenshot-block still applies).
         disableKiosk: !(details?.proctoring.tabMonitored ?? true),
+        // Unmonitored (open-book / relaxed) → start NO detection monitors: no AI-app/network/
+        // accessibility/voice/call-DND/Bluetooth-system/process/integrity/clipboard watching, and
+        // none of their native permission prompts (iOS Bluetooth, DND, phone-state). Mirrors the
+        // same "relaxed" signal used for the kiosk; screenshot-block still applies.
+        disableMonitoring: !(details?.proctoring.tabMonitored ?? true),
       }}
     >
       <GuidedAccessExamMarker />

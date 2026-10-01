@@ -1508,18 +1508,20 @@ function ExamSessionGuard({
       integrity: new IntegrityGuard(config)
     };
     guardsRef.current = guards;
-    guards.app.start();
     guards.screen.start();
-    guards.clipboard.start();
-    guards.network.start();
-    guards.devtools.start();
-    guards.accessibility.start();
-    guards.voiceAssistant.start();
-    guards.call.start();
-    guards.system.start();
     guards.kiosk.start();
-    guards.process.start();
-    guards.integrity.start();
+    if (!config.disableMonitoring) {
+      guards.app.start();
+      guards.clipboard.start();
+      guards.network.start();
+      guards.devtools.start();
+      guards.accessibility.start();
+      guards.voiceAssistant.start();
+      guards.call.start();
+      guards.system.start();
+      guards.process.start();
+      guards.integrity.start();
+    }
     return () => {
       guards.app.stop();
       guards.screen.stop();

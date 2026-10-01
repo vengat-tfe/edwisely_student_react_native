@@ -12,6 +12,7 @@ import { apiFor } from '@core/api';
 import { env } from '@core/config/env';
 import { toDirectImageUrl } from '@core/utils';
 
+import { labelForViolation } from '../proctorLog';
 import type { ObjComputed } from '../results/compute';
 import type {
   ObjAnswerPayload,
@@ -48,27 +49,49 @@ const host = (id: string) =>
 
 const core = host('3zvffaau81'); // details · questions · per-answer save · final submission
 
-/** One reportable proctoring event: the `action` string sent to recordProctorAction plus the
+/** One reportable proctoring event: the `action` string sent to recordProctorAction, the
  *  `proctoring_events` event_code its REQUIRED proctor_event_id is resolved from (at runtime,
- *  via the details catalog — ids differ per environment, never hardcode them). */
+ *  via the details catalog — ids differ per environment, never hardcode them), and the
+ *  canonical `detail` token sent as `extra_details`.
+ *
+ *  ⚠️ `detail` is MATCHED SERVER-SIDE, so it must stay the exact canonical token — the
+ *  ViolationType name for a device detection, or one of PROCTOR_DETAIL below. Never append
+ *  free text (package names, counts); that context goes to Datadog + the on-device log. */
 export interface ObjProctorReport {
   action: ObjProctorAction;
   eventCode: ObjProctorEventCode;
+  detail: string;
 }
 
-const report = (action: ObjProctorAction, eventCode: ObjProctorEventCode): ObjProctorReport => ({
-  action,
-  eventCode,
-});
+const report = (
+  action: ObjProctorAction,
+  eventCode: ObjProctorEventCode,
+  detail = '',
+): ObjProctorReport => ({ action, eventCode, detail });
 
 /** "Student left the exam" — reported as the legacy `tab_switch` action (unchanged wire shape,
  *  so the backend's tab-switch bookkeeping / threshold keeps working). Deduped into ONE report
  *  per away-period by the screen. */
 const AWAY: ObjProctorReport = report('tab_switch', 'tabHidden');
 /** The catalog has no code for most device-integrity detections (VPN, USB debug, app cloner,
- *  AI apps, overlays…) — they're reported as the generic `warningIssued` with the specific
- *  action string, so the exact violation is still visible in the log's `action`. */
+ *  AI apps, overlays…) — they all land on the generic `warningIssued` code. The specific
+ *  violation travels in `extra_details` (stamped from the map key where VIOLATION_PROCTOR is
+ *  built below), since the `action` of every one of them is just `warningIssued` too. */
 const warn = (action: ObjProctorAction): ObjProctorReport => report(action, 'warningIssued');
+
+/** Canonical `extra_details` tokens for the reports that aren't a device violation (so they
+ *  have no ViolationType name to carry). Server-matched — keep in sync with the backend list. */
+export const PROCTOR_DETAIL = {
+  // autoSubmitTriggered — WHY the attempt was submitted for the student.
+  timerExpired: 'TIMER_EXPIRED',
+  timerExpiredWhileAway: 'TIMER_EXPIRED_WHILE_AWAY',
+  tabSwitchLimit: 'TAB_SWITCH_LIMIT',
+  callAnswered: 'CALL_ANSWERED',
+  facultyEnded: 'FACULTY_ENDED',
+  // warningIssued — a proctoring permission revoked mid-exam (not a library violation).
+  permissionRevokedDnd: 'PERMISSION_REVOKED_DND',
+  permissionRevokedPhoneState: 'PERMISSION_REVOKED_PHONE_STATE',
+} as const;
 
 /**
  * exam-guard violation → recordProctorAction report. Every ViolationType the SDK can raise is
@@ -76,7 +99,7 @@ const warn = (action: ObjProctorAction): ObjProctorReport => report(action, 'war
  * event_code isn't in the test's `proctoring_events` catalog is skipped by the caller (an
  * unknown proctor_event_id would 400).
  */
-export const VIOLATION_PROCTOR: Record<ViolationType, ObjProctorReport> = {
+const VIOLATION_PROCTOR_BASE: Record<ViolationType, ObjProctorReport> = {
   // ── left the exam ──
   APP_BACKGROUNDED: AWAY,
   HOME_BUTTON_PRESSED: AWAY,
@@ -120,8 +143,16 @@ export const VIOLATION_PROCTOR: Record<ViolationType, ObjProctorReport> = {
   KIOSK_DISABLED: warn('warningIssued'),
 };
 
+/** Stamp each report's `detail` with its own ViolationType name, so `extra_details` always
+ *  carries the exact detection even though ~23 of them share the `warningIssued` code (and
+ *  action). Derived from the key so a new ViolationType can never be added without one. */
+export const VIOLATION_PROCTOR = Object.fromEntries(
+  Object.entries(VIOLATION_PROCTOR_BASE).map(([type, rep]) => [type, { ...rep, detail: type }]),
+) as Record<ViolationType, ObjProctorReport>;
+
 /** Lifecycle reports the screen fires itself (not violations): the guard engaging, and any
- *  automatic submission (timer / tab-switch limit / faculty end). */
+ *  automatic submission (timer / tab-switch limit / faculty end). The auto-submit REASON isn't
+ *  known here — the screen passes it as the `detail` override (see PROCTOR_DETAIL). */
 export const PROCTOR_MONITORING_STARTED: ObjProctorReport = report(
   'monitoringStarted',
   'monitoringStarted',
@@ -284,6 +315,14 @@ const WARN_EVENTS = new Set([
 ]);
 const humanizeEvent = (s: string): string =>
   s.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+/** `extra_details` → the label shown beside the action text. The token is either a
+ *  ViolationType (LABELS has a friendly name for every one) or a PROCTOR_DETAIL constant,
+ *  which humanizes cleanly (TIMER_EXPIRED → "Timer expired"). Empty/absent ⇒ no detail, so
+ *  a response from a backend that doesn't send the field yet renders exactly as before. */
+const detailLabel = (raw?: string): string | undefined => {
+  const token = (raw ?? '').trim();
+  return token ? labelForViolation(token as ViolationType) : undefined;
+};
 const mapProctorEvents = (raw?: ObjResultsDTO['proctor_events']): ProctorEvent[] =>
   (raw ?? []).map((p) => {
     const kind = (p.kind ?? '').trim();
@@ -291,13 +330,17 @@ const mapProctorEvents = (raw?: ObjResultsDTO['proctor_events']): ProctorEvent[]
       (p.msg ?? '').trim() ||
       OBJ_EVENT_LABEL[kind] ||
       (kind ? humanizeEvent(kind) : 'Proctoring event');
-    const when = (p.at ?? '').trim();
+    // For a COLLAPSED row `last_seen_at` is the row's time; `at` is what a per-occurrence row
+    // carries. Prefer the former and fall back, so both response shapes render correctly.
+    const when = (p.last_seen_at ?? p.at ?? '').trim();
+    const firstWhen = (p.first_seen_at ?? '').trim() || undefined;
+    const count = typeof p.occurrence_count === 'number' ? p.occurrence_count : undefined;
     const sevRaw = (p.severity ?? '').toUpperCase();
     const sev: 'warn' | 'info' =
       sevRaw === 'HIGH' || sevRaw === 'MEDIUM' || sevRaw === 'CRITICAL' || WARN_EVENTS.has(kind)
         ? 'warn'
         : 'info';
-    return { txt, when, sev };
+    return { txt, when, sev, detail: detailLabel(p.extra_details), count, firstWhen };
   });
 
 const mapResults = (d: ObjResultsDTO): ObjResultVM => {
@@ -492,12 +535,19 @@ export const objectiveApi = {
    *  student+test. `proctorEventId` MUST come from the details `proctorEventIds` catalog
    *  (never hardcoded). Same Lambda/host as getObjectiveTestDetails. Pass `adaptiveTest` = true
    *  for an ADAPTIVE test — the endpoint is shared, distinguished only by `adaptive_test: 1`
-   *  (the adaptive runner has no dedicated per-event endpoint; it reuses this one). */
+   *  (the adaptive runner has no dedicated per-event endpoint; it reuses this one).
+   *
+   *  `extraDetails` carries WHICH detection/reason this event was (see ObjProctorReport.detail).
+   *  ~23 different device detections share the single `warningIssued` code — and all five
+   *  auto-submit paths share `autoSubmitTriggered` — so without it the server log can't tell
+   *  them apart. Always sent (empty string when there's nothing to add) so the body shape is
+   *  constant, and matched server-side, so only canonical tokens go in it. */
   recordProctorAction: (
     questionnaireId: number,
     action: ObjProctorAction,
     proctorEventId: number,
     adaptiveTest = false,
+    extraDetails = '',
   ): Promise<ObjProctorActionResult> =>
     core
       .post<ObjEnvelope<ObjProctorActionResult>>(
@@ -508,6 +558,7 @@ export const objectiveApi = {
           proctor_event_id: proctorEventId,
           random_test: 0,
           adaptive_test: adaptiveTest ? 1 : 0,
+          extra_details: extraDetails,
         },
         // Background telemetry — a persistent 401 must fail this call only, never end the
         // student's session mid-exam.

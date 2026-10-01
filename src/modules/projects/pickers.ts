@@ -1,10 +1,14 @@
 // Real native file pickers for project submissions — works on iOS + Android.
-// Presents a chooser (camera / gallery / files); resolves a ProjFile. No upload
-// API — the picked file's local uri is just held in state. Enforces the step's
-// allowed formats + size cap so an invalid file is rejected before it's attached.
-import { Alert } from 'react-native';
+// Presents a chooser (camera / gallery / files); resolves ProjFiles. No upload
+// API — the picked files' local uris are just held in state. Enforces the step's
+// allowed formats + size cap (and how many more files still fit) so an invalid file
+// is rejected before it's attached. Gallery and Files allow picking SEVERAL files in
+// one go (#21) — previously every file needed its own trip through the picker.
+import { Alert, AppState, Linking, Platform } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
+
+import { showAlert, showConfirm } from '@core/utils';
 
 import type { ProjFile } from './types';
 
@@ -13,6 +17,8 @@ export interface AttachLimits {
   formats?: string[];
   /** Max size in MB. 0/undefined = no cap. */
   maxMB?: number;
+  /** How many more files may be attached (the free slots). Defaults to 1. */
+  maxCount?: number;
 }
 
 const IMG_FORMATS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif'];
@@ -52,71 +58,196 @@ const violation = (
   return null;
 };
 
-const finalize = (
-  name: string,
-  uri: string,
-  bytes: number | null | undefined,
-  limits?: AttachLimits,
-): ProjFile | null => {
-  const err = violation(name, bytes, limits);
-  if (err) {
-    Alert.alert("Can't attach this file", err);
-    return null;
+interface Picked {
+  name: string;
+  uri: string;
+  bytes?: number | null;
+}
+
+const slotsOf = (limits?: AttachLimits): number => Math.max(1, limits?.maxCount ?? 1);
+
+/** Validate a picked batch: keep the valid files (up to the free slots) and explain
+ *  everything that was skipped in ONE dialog rather than a popup per file. */
+const accept = (items: Picked[], limits?: AttachLimits): ProjFile[] => {
+  const max = slotsOf(limits);
+  const ok: ProjFile[] = [];
+  const skipped: { name: string; why: string }[] = [];
+  items.forEach((it) => {
+    const err = violation(it.name, it.bytes, limits);
+    if (err) skipped.push({ name: it.name, why: err });
+    else if (ok.length >= max)
+      skipped.push({
+        name: it.name,
+        why: `only ${max} more file${max === 1 ? '' : 's'} can be attached to this step.`,
+      });
+    else ok.push({ name: it.name, uri: it.uri, size: toSize(it.bytes) });
+  });
+  if (skipped.length === 1 && items.length === 1) {
+    showAlert(skipped[0]!.why, undefined, "Can't attach this file");
+  } else if (skipped.length > 0) {
+    showAlert(
+      skipped.map((s) => `• ${s.name} — ${s.why}`).join('\n'),
+      undefined,
+      ok.length > 0 ? 'Some files weren’t attached' : "Can't attach these files",
+    );
   }
-  return { name, uri, size: toSize(bytes) };
+  return ok;
 };
 
-const takePhoto = async (limits?: AttachLimits): Promise<ProjFile | null> => {
-  const perm = await ImagePicker.requestCameraPermissionsAsync();
-  if (!perm.granted) {
-    Alert.alert('Camera permission needed', 'Enable camera access to capture your submission.');
-    return null;
-  }
+interface PermResult {
+  granted: boolean;
+  canAskAgain: boolean;
+}
+
+/**
+ * Ask for camera / photo-library access; when it's denied, don't dead-end (ISS_124 — the
+ * student was left on a dimmed screen with no way forward). Explain it in the shared dialog:
+ *   • still askable → "Allow access" asks again;
+ *   • blocked ("Don't allow" / "Don't ask again") → "Open Settings"; when the student comes
+ *     back to the app the permission is re-checked and, if now granted, we carry straight
+ *     on to the camera / gallery.
+ * "Back" (or a denial that sticks) returns them to the attach chooser to try again or pick
+ * another way. Resolves true only once access is granted.
+ * ⚠️ PLATFORM: on iOS, changing a privacy permission in Settings restarts the app, so the
+ * automatic "carry on" after Settings is Android-only — on iOS the student reopens the app
+ * and taps Take a photo again (the permission is then already granted).
+ */
+const ensureAccess = (
+  kind: 'camera' | 'photos',
+  request: () => Promise<PermResult>,
+  check: () => Promise<PermResult>,
+  reopenChooser: () => void,
+): Promise<boolean> =>
+  request().then((first) => {
+    if (first.granted) return true;
+    return new Promise<boolean>((resolve) => {
+      const giveUp = (): void => {
+        resolve(false);
+        reopenChooser();
+      };
+      const explain = (res: PermResult): void => {
+        const thing = kind === 'camera' ? 'camera' : 'photos';
+        showConfirm({
+          title: kind === 'camera' ? 'Camera access needed' : 'Photos access needed',
+          message: res.canAskAgain
+            ? `Allow ${thing} access to ${kind === 'camera' ? 'take a photo of' : 'attach an image to'} your submission.`
+            : `${kind === 'camera' ? 'Camera' : 'Photos'} access is turned off for this app. Open Settings, enable ${thing}${Platform.OS === 'ios' ? '' : ' permission'}, then come back to continue.`,
+          confirmText: res.canAskAgain ? 'Allow access' : 'Open Settings',
+          cancelText: 'Back',
+          onCancel: giveUp,
+          onConfirm: () => {
+            if (res.canAskAgain) {
+              void request()
+                .then((again) => (again.granted ? resolve(true) : explain(again)))
+                .catch(giveUp);
+              return;
+            }
+            // Re-check when the student returns from Settings.
+            const sub = AppState.addEventListener('change', (state) => {
+              if (state !== 'active') return;
+              sub.remove();
+              void check()
+                .then((now) => (now.granted ? resolve(true) : giveUp()))
+                .catch(giveUp);
+            });
+            Linking.openSettings().catch(() => {
+              sub.remove();
+              giveUp();
+            });
+          },
+        });
+      };
+      explain(first);
+    });
+  });
+
+const takePhoto = async (reopenChooser: () => void): Promise<Picked[]> => {
+  const ok = await ensureAccess(
+    'camera',
+    ImagePicker.requestCameraPermissionsAsync,
+    ImagePicker.getCameraPermissionsAsync,
+    reopenChooser,
+  );
+  if (!ok) return [];
   const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7 });
   const a = res.assets?.[0];
-  if (res.canceled || !a) return null;
-  return finalize(a.fileName ?? `photo_${a.assetId ?? 'capture'}.jpg`, a.uri, a.fileSize, limits);
+  if (res.canceled || !a) return [];
+  return [
+    { name: a.fileName ?? `photo_${a.assetId ?? Date.now()}.jpg`, uri: a.uri, bytes: a.fileSize },
+  ];
 };
 
-const pickImage = async (limits?: AttachLimits): Promise<ProjFile | null> => {
-  const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-  if (!perm.granted) {
-    Alert.alert('Photos permission needed', 'Enable photo access to attach an image.');
-    return null;
-  }
-  const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 });
-  const a = res.assets?.[0];
-  if (res.canceled || !a) return null;
-  return finalize(a.fileName ?? `image_${a.assetId ?? 'pick'}.jpg`, a.uri, a.fileSize, limits);
+const pickImages = async (
+  limits: AttachLimits | undefined,
+  reopenChooser: () => void,
+): Promise<Picked[]> => {
+  const ok = await ensureAccess(
+    'photos',
+    () => ImagePicker.requestMediaLibraryPermissionsAsync(),
+    () => ImagePicker.getMediaLibraryPermissionsAsync(),
+    reopenChooser,
+  );
+  if (!ok) return [];
+  const max = slotsOf(limits);
+  const res = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    quality: 0.7,
+    allowsMultipleSelection: max > 1,
+    selectionLimit: max,
+  });
+  if (res.canceled) return [];
+  return (res.assets ?? []).map((a, i) => ({
+    name: a.fileName ?? `image_${a.assetId ?? Date.now()}_${i + 1}.jpg`,
+    uri: a.uri,
+    bytes: a.fileSize,
+  }));
 };
 
-const pickDocument = async (limits?: AttachLimits): Promise<ProjFile | null> => {
+const pickDocuments = async (limits?: AttachLimits): Promise<Picked[]> => {
   const res = await DocumentPicker.getDocumentAsync({
     type: '*/*',
     copyToCacheDirectory: true,
-    multiple: false,
+    multiple: slotsOf(limits) > 1,
   });
-  const a = res.assets?.[0];
-  if (res.canceled || !a) return null;
-  return finalize(a.name, a.uri, a.size, limits);
+  if (res.canceled) return [];
+  return (res.assets ?? []).map((a) => ({ name: a.name, uri: a.uri, bytes: a.size }));
 };
 
-/** Presents the attach chooser; calls onPicked on a successful, valid pick. Camera/
- *  gallery options are only offered when the step allows an image format. */
-export const promptAttach = (onPicked: (file: ProjFile) => void, limits?: AttachLimits): void => {
-  const run = (fn: () => Promise<ProjFile | null>): void => {
-    void fn().then((f) => f && onPicked(f));
+/** Presents the attach chooser; calls onPicked with every valid file from the pick.
+ *  Camera/gallery options are only offered when the step allows an image format. */
+export const promptAttach = (
+  onPicked: (files: ProjFile[]) => void,
+  limits?: AttachLimits,
+): void => {
+  const run = (fn: () => Promise<Picked[]>): void => {
+    void fn()
+      .then((items) => {
+        const ok = accept(items, limits);
+        if (ok.length > 0) onPicked(ok);
+      })
+      .catch(() => undefined);
   };
   const formats = (limits?.formats ?? []).map((f) => f.toLowerCase());
   const allowsImage = formats.length === 0 || formats.some((f) => IMG_FORMATS.includes(f));
+  const many = slotsOf(limits) > 1;
+  // Back from a permission prompt → show this chooser again ("return back to take the photo").
+  const reopen = (): void => promptAttach(onPicked, limits);
 
   const buttons: { text: string; onPress?: () => void; style?: 'cancel' }[] = [];
   if (allowsImage) {
-    buttons.push({ text: 'Take a photo', onPress: () => run(() => takePhoto(limits)) });
-    buttons.push({ text: 'Choose from gallery', onPress: () => run(() => pickImage(limits)) });
+    buttons.push({ text: 'Take a photo', onPress: () => run(() => takePhoto(reopen)) });
+    buttons.push({
+      text: many ? 'Choose from gallery (multiple)' : 'Choose from gallery',
+      onPress: () => run(() => pickImages(limits, reopen)),
+    });
   }
-  buttons.push({ text: 'Browse files', onPress: () => run(() => pickDocument(limits)) });
+  buttons.push({
+    text: many ? 'Browse files (multiple)' : 'Browse files',
+    onPress: () => run(() => pickDocuments(limits)),
+  });
   buttons.push({ text: 'Cancel', style: 'cancel' });
 
-  Alert.alert('Attach a file', 'Choose how to add your submission.', buttons);
+  // A multi-button chooser needs the native Alert (the shared dialog only has 1–2
+  // buttons). All validation / permission messages go through the shared showAlert.
+  Alert.alert('Attach files', 'Choose how to add your submission.', buttons);
 };

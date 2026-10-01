@@ -67,6 +67,9 @@ const dayDiff = (t: number): number => {
 export type FooterTone = 'muted' | 'primary' | 'warn' | 'danger' | 'success';
 export interface CardFooter {
   text: string;
+  /** The exact date/time, rendered emphasized right after `text` — a relative label like
+   *  "due tomorrow" alone hid the real deadline (#20 / #24). */
+  strong?: string;
   tone: FooterTone;
   icon: 'clock' | 'check' | 'alert';
 }
@@ -87,7 +90,7 @@ export const prCardFooter = (p: Project): CardFooter => {
 
   // 1 — hasn't opened yet.
   if (!Number.isNaN(start) && now < start)
-    return { text: `Starts ${prFmtDate(t.startISO)}`, tone: 'muted', icon: 'clock' };
+    return { text: 'Starts ', strong: prFmtDate(t.startISO), tone: 'muted', icon: 'clock' };
 
   // 2–4 — closed (API CLOSED, or past end_time + buffer).
   if (prDerive(p) === 'closed') {
@@ -113,13 +116,29 @@ export const prCardFooter = (p: Project): CardFooter => {
       const left = due - now;
       if (left <= MS_H) {
         const m = Math.max(1, Math.round(left / 6e4));
-        return { text: `${label} · due in ${m} min`, tone: 'warn', icon: 'clock' };
+        return {
+          text: `${label} · due in ${m} min · `,
+          strong: timeOf(due),
+          tone: 'warn',
+          icon: 'clock',
+        };
       }
       const dd = dayDiff(due);
       if (dd <= 0)
-        return { text: `${label} · due today, ${timeOf(due)}`, tone: 'warn', icon: 'clock' };
-      if (dd === 1) return { text: `${label} · due tomorrow`, tone: 'warn', icon: 'clock' };
-      return { text: `${label} · due in ${dd} days`, tone: 'primary', icon: 'clock' };
+        return { text: `${label} · due today, `, strong: timeOf(due), tone: 'warn', icon: 'clock' };
+      if (dd === 1)
+        return {
+          text: `${label} · due tomorrow, `,
+          strong: timeOf(due),
+          tone: 'warn',
+          icon: 'clock',
+        };
+      return {
+        text: `${label} · due in ${dd} days · `,
+        strong: `${dayOf(due)}, ${timeOf(due)}`,
+        tone: 'primary',
+        icon: 'clock',
+      };
     }
     // Overdue but the late buffer is still open → late submission is possible. The buffer
     // reaches the LAST checkpoint only, so an earlier one goes straight to "missed".
@@ -128,10 +147,8 @@ export const prCardFooter = (p: Project): CardFooter => {
     if (nxBuffered && now <= cpEnd) {
       const pen = t?.penaltyPctPerDay ?? 0;
       return {
-        text:
-          pen > 0
-            ? `${label} late · submit by ${dayOf(cpEnd)} (−${pen}%/day)`
-            : `${label} late · submit by ${dayOf(cpEnd)}`,
+        text: pen > 0 ? `${label} late (−${pen}%/day) · submit by ` : `${label} late · submit by `,
+        strong: `${dayOf(cpEnd)}, ${timeOf(cpEnd)}`,
         tone: 'danger',
         icon: 'alert',
       };
@@ -153,11 +170,12 @@ export const prCardFooter = (p: Project): CardFooter => {
 
   const dd = dayDiff(projEnd);
   if (dd <= 0)
-    return { text: `Project closes today · ${timeOf(projEnd)}`, tone: 'warn', icon: 'clock' };
-  const closes = dd === 1 ? 'closes tomorrow' : `closes in ${dd} days`;
+    return { text: 'Project closes today, ', strong: timeOf(projEnd), tone: 'warn', icon: 'clock' };
+  const closes = dd === 1 ? 'closes tomorrow, ' : `closes in ${dd} days · `;
+  const when = dd === 1 ? timeOf(projEnd) : `${dayOf(projEnd)}, ${timeOf(projEnd)}`;
   return allDone
-    ? { text: `All checkpoints submitted · ${closes}`, tone: 'muted', icon: 'check' }
-    : { text: `Project ${closes}`, tone: 'muted', icon: 'clock' };
+    ? { text: `All checkpoints submitted · ${closes}`, strong: when, tone: 'muted', icon: 'check' }
+    : { text: `Project ${closes}`, strong: when, tone: 'muted', icon: 'clock' };
 };
 
 // Program/section are not in the projects API — shown in the List hero as a label.
@@ -266,6 +284,19 @@ export const prStepClosed = (p: Project, steps: Step[], i: number): boolean => {
 export const prBufferScopeNote = (p: Project): string | null =>
   (p.timeline?.bufferDays ?? 0) > 0 && (p.steps?.length ?? 0) > 1 ? 'last checkpoint only' : null;
 
+/** The checkpoint a GATED checkpoint is waiting on, or null when it isn't blocked.
+ *
+ *  API contract (get_project_details): `gated = 1` on checkpoint N means N itself stays
+ *  locked until checkpoint N-1 is GRADED (backend status UPCOMING). The gate belongs to the
+ *  checkpoint that waits — not to the one being waited on. The app previously read it the
+ *  other way round (a gate on N blocked everything AFTER N), so gating Checkpoint 1 wrongly
+ *  locked Checkpoint 2 behind "submitted and graded" (#23 / #76 / #99). */
+const gateBlocker = (steps: Step[], i: number): Step | null => {
+  const st = steps[i];
+  const prev = i > 0 ? steps[i - 1] : undefined;
+  return st?.gate && prev && prev.sub?.state !== 'graded' ? prev : null;
+};
+
 export const prStepAvail = (p: Project, steps: Step[], i: number): StepAvail => {
   const st = steps[i];
   const ms = st?.sub?.state;
@@ -277,16 +308,13 @@ export const prStepAvail = (p: Project, steps: Step[], i: number): StepAvail => 
   // active. Window = due_date + the buffer days that apply to IT — so anything before the
   // last checkpoint closes exactly at its due_date, regardless of the project buffer.
   if (st && prStepClosed(p, steps, i)) return 'closed';
-  // A GATED earlier checkpoint blocks this one. If that gated checkpoint's own window has
-  // ALSO elapsed without a submission, its gate can never be satisfied → every checkpoint
-  // after it is permanently closed too. Otherwise this one is only locked until the gated
-  // checkpoint is submitted & graded.
-  for (let k = 0; k < i; k++) {
-    const sk = steps[k];
-    if (sk?.gate && sk.sub?.state !== 'graded') {
-      if (sk.sub?.state !== 'submitted' && prStepClosed(p, steps, k)) return 'closed';
-      return 'locked';
-    }
+  // This checkpoint is GATED and the previous one isn't graded yet → locked. If that
+  // previous checkpoint's own window has ALSO elapsed without a submission, it can never be
+  // graded, so this gated checkpoint can never open → closed.
+  const blocker = gateBlocker(steps, i);
+  if (blocker) {
+    if (blocker.sub?.state !== 'submitted' && prStepClosed(p, steps, i - 1)) return 'closed';
+    return 'locked';
   }
   if (prDerive(p) === 'scheduled') return 'upcoming';
   if (i > 0) {
@@ -297,14 +325,11 @@ export const prStepAvail = (p: Project, steps: Step[], i: number): StepAvail => 
 };
 
 export const prOpensMsg = (p: Project, steps: Step[], i: number): string | null => {
-  for (let k = 0; k < i; k++) {
-    const sk = steps[k];
-    if (sk?.gate && sk.sub?.state !== 'graded') {
-      const g = sk.sub?.state;
-      return g === 'submitted'
-        ? `Opens once “${sk.title}” is graded — it’s submitted and awaiting evaluation.`
-        : `Opens once “${sk.title}” is submitted and graded.`;
-    }
+  const blocker = gateBlocker(steps, i);
+  if (blocker) {
+    return blocker.sub?.state === 'submitted'
+      ? `Opens once “${blocker.title}” is graded — it’s submitted and awaiting evaluation.`
+      : `Opens once “${blocker.title}” is submitted and graded.`;
   }
   if (prDerive(p) === 'scheduled')
     return `Opens when the project starts · ${prFmtDate(p.timeline.startISO)}`;
@@ -319,7 +344,7 @@ export const prOpensMsg = (p: Project, steps: Step[], i: number): string | null 
 
 /** Why a checkpoint is 'closed' (shown in place of the submit button). Mirrors the
  *  precedence in prStepAvail: whole-project close → this checkpoint's own window elapsed
- *  → a gated earlier checkpoint that closed without a submission. */
+ *  → this gated checkpoint's predecessor closed without a submission. */
 export const prClosedMsg = (p: Project, steps: Step[], i: number): string => {
   if (prDerive(p) === 'closed')
     return 'This project has closed — submissions are no longer accepted.';
@@ -332,16 +357,9 @@ export const prClosedMsg = (p: Project, steps: Step[], i: number): string => {
       ? `Submission window closed — this checkpoint was due ${prFmtDate(st.dueISO)} with a ${buf}-day late buffer.`
       : `Submission window closed — this checkpoint was due ${prFmtDate(st.dueISO)}.`;
   }
-  for (let k = 0; k < i; k++) {
-    const sk = steps[k];
-    if (
-      sk?.gate &&
-      sk.sub?.state !== 'graded' &&
-      sk.sub?.state !== 'submitted' &&
-      prStepClosed(p, steps, k)
-    )
-      return `Locked — the gated checkpoint “${sk.title}” closed without a submission, so the later checkpoints can no longer be submitted.`;
-  }
+  const blocker = gateBlocker(steps, i);
+  if (blocker && blocker.sub?.state !== 'submitted' && prStepClosed(p, steps, i - 1))
+    return `Locked — this checkpoint is gated on “${blocker.title}”, which closed without a submission, so it can no longer open.`;
   return 'Submission is no longer allowed for this checkpoint.';
 };
 
@@ -368,10 +386,13 @@ export const mentorOf = (p: Project) =>
 export const mentorLogOf = (p: Project) => (isGroupP(p) ? p.myGroup?.mentorLog : p.mentorLog) ?? [];
 /** Full student-sourced nomination history (all statuses). */
 export const mentorNominationsOf = (p: Project) => p.mentorNominations ?? [];
-/** The mentor locks the moment ANYONE in the group submits a checkpoint — matching web
- *  ("Mentor is locked after submission"). Once locked, no add/change is offered. */
+/** GROUP projects: the mentor locks the moment ANYONE in the group submits a checkpoint —
+ *  matching web ("Mentor is locked after submission"). INDIVIDUAL projects never lock on
+ *  submission: web lets the student "set or change this mentor any time before the project
+ *  closes" (ISS_27 — mobile had wrongly locked individual projects too). Project close is
+ *  handled separately in canSetMentor. */
 export const mentorLocked = (p: Project): boolean =>
-  p.steps.some((s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded');
+  isGroupP(p) && p.steps.some((s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded');
 export const canSetMentor = (p: Project): boolean => {
   const md = mentorMode(p);
   return (
@@ -400,7 +421,7 @@ export const mIni = (n?: string | null): string =>
 
 export const srcLabelOf = (source: string): string =>
   source === 'pool'
-    ? 'From mentor pool'
+    ? 'Suggested pool'
     : source === 'mapped'
       ? 'Assigned by faculty'
       : source === 'college'

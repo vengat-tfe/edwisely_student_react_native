@@ -16,4 +16,10 @@ export type { AssessmentsStackParamList } from './types';
 // question-rendering modules (practice-tests) via this barrel, per CONVENTIONS.
 // `splitStatements` is exported for renderers that pull code OUT of the HTML and hand it to a
 // native code view (practice-tests' CodeBlock) — they need the same one-line-code rescue.
-export { ImageViewer, isRichContent, RichText, splitStatements } from './RichContent';
+export {
+  ImageViewer,
+  isRichContent,
+  RichText,
+  splitStatements,
+  WebViewPrewarm,
+} from './RichContent';

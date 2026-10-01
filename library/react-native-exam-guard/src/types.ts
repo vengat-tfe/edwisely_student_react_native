@@ -131,6 +131,13 @@ export interface ExamGuardConfig {
   /** true ⇒ engage everything EXCEPT the kiosk lock (no screen-pinning, no re-pin, no
    *  lockdown-lost prompts). For open-book / relaxed tests. Screenshot-blocking still applies. */
   disableKiosk?: boolean;
+  /** true ⇒ start NONE of the detection monitors — AI-app/background (AppMonitor), network,
+   *  dev-tools, accessibility, voice-assistant, call/DND, system-state (Bluetooth / split-screen /
+   *  external display), process, integrity, clipboard. Use for a non-proctored (open-book /
+   *  relaxed) test: nothing is flagged and none of those native sensors/permissions are engaged
+   *  (no iOS Bluetooth prompt, no DND / phone-state demand). Screenshot-block and the kiosk lock
+   *  are independent — they still follow their own rules (kiosk via `disableKiosk`). */
+  disableMonitoring?: boolean;
   /** Every telephony state change (Android, needs READ_PHONE_STATE). RINGING/OFFHOOK = a call
    *  is present; IDLE = it ended (declined or hung up). Lets the host BLUR the exam while a call
    *  is active and clear the blur on IDLE. Fires in addition to the PHONE_CALL_DETECTED violation. */

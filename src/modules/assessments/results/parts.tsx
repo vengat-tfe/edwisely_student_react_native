@@ -319,10 +319,23 @@ export const IntegrityTab = ({ proctor }: { proctor: Proctor }): JSX.Element => 
                   { backgroundColor: e.sev === 'warn' ? ST.warning : T.mutedSoft },
                 ]}
               />
-              <Text style={styles.logMsg} numberOfLines={1}>
-                {e.txt}
+              {/* `detail` is the server's extra_details: WHICH detection/reason this row was.
+                  ~23 device detections share the "Security warning" text and all five
+                  auto-submit paths share "Auto-submitted", so without it a row says nothing.
+                  `×N` appears when the backend COLLAPSES repeats into one row, and `when` is
+                  then the LAST sighting — with firstWhen on the second line it reads as the
+                  span the condition held, which is what a persistent detection actually means.
+                  All three are absent on an uncollapsed/older response ⇒ renders as before.
+                  2 lines so a longer detection name isn't clipped. */}
+              <Text style={styles.logMsg} numberOfLines={2}>
+                {e.detail ? `${e.txt} · ${e.detail}` : e.txt}
+                {(e.count ?? 1) > 1 ? ` ×${e.count}` : ''}
               </Text>
-              {e.when ? <Text style={styles.logAt}>{e.when}</Text> : null}
+              {e.when ? (
+                <Text style={styles.logAt} numberOfLines={2}>
+                  {(e.count ?? 1) > 1 && e.firstWhen ? `${e.firstWhen}\n→ ${e.when}` : e.when}
+                </Text>
+              ) : null}
             </View>
           ))
         )}

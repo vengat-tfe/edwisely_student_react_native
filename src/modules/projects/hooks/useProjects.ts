@@ -14,7 +14,7 @@ import {
   adaptListItem,
   adaptNominationMentor,
   adaptNominations,
-  adaptPendingInvite,
+  adaptPendingInvites,
   adaptPoolItem,
   adaptRejectedInvites,
   adaptStudents,
@@ -97,7 +97,8 @@ export const useProjectDetail = (id: string | null) => {
       if (!raw)
         throw new ApiError({ kind: 'notFound', status: 404, messageKey: 'errors.notFound' });
       const p = adaptDetails(raw, uid);
-      p.pendingInvite = adaptPendingInvite(inv.received);
+      p.pendingInvites = adaptPendingInvites(inv.received);
+      p.pendingInvite = p.pendingInvites[0] ?? null;
       p.rejectedInvites = adaptRejectedInvites(inv.sent);
       // For an INDIVIDUAL Student-Sourced project the nomination history + current mentor
       // come from get_nominations (a group's arrive inline on group.mentor_nominations, so
@@ -193,8 +194,12 @@ export const useProjectActions = (projectId: string | null) => {
     onSuccess: invalidate(kDetail, kPool),
   });
   const nominateMentor = useMutation({
-    mutationFn: (v: { mentorName: string; mentorEmail: string; contextNote: string }) =>
-      projectsApi.nominateMentor({ projectId: pid(), ...v }),
+    mutationFn: (v: {
+      mentorName: string;
+      mentorEmail: string;
+      contextNote: string;
+      collegeAccountId?: string;
+    }) => projectsApi.nominateMentor({ projectId: pid(), ...v }),
     // Optimistically show the requested mentor with a "Pending" badge immediately, so
     // the student never sees "No mentor yet" straight after sending a request (the
     // confirmation toast alone isn't a persistent indication). Mirrors the prototype's

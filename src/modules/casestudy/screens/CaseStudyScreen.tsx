@@ -2709,6 +2709,31 @@ export const CaseStudyScreen = (): JSX.Element => {
     );
   };
 
+  // The case's content sections, each under its own heading, in the API's order — CONTEXT,
+  // PROBLEM STATEMENT, KEY FACTS … exactly like web's Case brief. A one-item section reads as a
+  // paragraph, a multi-item one as a bullet list (web's KEY FACTS). Discussion Questions aren't
+  // here — they're OBJECTIVES. Shared by the Case brief drawer AND the phase-start "Scenario"
+  // card, so both show the same thing. null when the case has no sections (the caller falls back
+  // to renderScenario's combined scenario + Background block).
+  const renderBriefSections = (): JSX.Element[] | null =>
+    c?.briefSections?.length
+      ? c.briefSections.map((sec) => (
+          <View key={sec.title}>
+            <Text style={styles.eyebrow}>{sec.title.toUpperCase()}</Text>
+            {sec.items.length === 1 ? (
+              <Text style={styles.bodyInk}>{sec.items[0]}</Text>
+            ) : (
+              sec.items.map((it, i) => (
+                <View key={i} style={styles.listItem}>
+                  <Text style={{ color: TONE.solid }}>•</Text>
+                  <Text style={styles.bodyInk}>{it}</Text>
+                </View>
+              ))
+            )}
+          </View>
+        ))
+      : null;
+
   // ════════════ OVERLAYS ════════════
   const briefDrawer = (
     <SlideDrawer open={!!(briefOpen && c && myRole)} onClose={() => setBriefOpen(false)}>
@@ -2740,27 +2765,8 @@ export const CaseStudyScreen = (): JSX.Element => {
             contentContainerStyle={{ padding: 16, gap: 15, paddingBottom: insets.bottom + 24 }}
           >
             <Text style={styles.briefTitle}>{c.title}</Text>
-            {/* Matches web's Case brief: each content section under its own heading, in order —
-                CONTEXT, PROBLEM STATEMENT, KEY FACTS … A one-item section reads as a paragraph,
-                a multi-item one as a bullet list (web's KEY FACTS). Discussion Questions stay in
-                OBJECTIVES below. No sections at all → the older combined scenario block. */}
-            {c.briefSections?.length ? (
-              c.briefSections.map((sec) => (
-                <View key={sec.title}>
-                  <Text style={styles.eyebrow}>{sec.title.toUpperCase()}</Text>
-                  {sec.items.length === 1 ? (
-                    <Text style={styles.bodyInk}>{sec.items[0]}</Text>
-                  ) : (
-                    sec.items.map((it, i) => (
-                      <View key={i} style={styles.listItem}>
-                        <Text style={{ color: TONE.solid }}>•</Text>
-                        <Text style={styles.bodyInk}>{it}</Text>
-                      </View>
-                    ))
-                  )}
-                </View>
-              ))
-            ) : (
+            {/* Section by section, like web's Case brief (see renderBriefSections). */}
+            {renderBriefSections() ?? (
               <View>
                 <Text style={styles.eyebrow}>THE SCENARIO</Text>
                 {renderScenario()}
@@ -3375,8 +3381,11 @@ export const CaseStudyScreen = (): JSX.Element => {
               </View>
             ) : null}
             <Card>
-              <SecHead label="Scenario" />
-              {renderScenario()}
+              {/* Same sections as the Case brief — CONTEXT, PROBLEM STATEMENT, KEY FACTS … — each
+                  under its own heading, so the card carries no "Scenario" title of its own. */}
+              <View style={styles.scenarioSections}>
+                {renderBriefSections() ?? renderScenario()}
+              </View>
             </Card>
             <Card>
               <SecHead label="Objectives" />
@@ -4550,6 +4559,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   briefTitle: { fontFamily: FONTS.sansBold, fontSize: 16, color: T.ink, lineHeight: 21 },
+  // Spacing between the content sections inside the phase-start "Scenario" card (the drawer gets
+  // the same rhythm from its ScrollView's gap).
+  scenarioSections: { gap: 14 },
   bgBox: { marginTop: 10, padding: 12, backgroundColor: T.surfaceAlt, borderRadius: 11 },
   emptyMsg: { fontSize: 12.5, color: T.mutedSoft, textAlign: 'center', paddingVertical: 30 },
   // Group report tab empty state (group phase not completed in time → no report generated).
