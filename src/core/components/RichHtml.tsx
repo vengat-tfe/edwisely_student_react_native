@@ -113,6 +113,11 @@ const HtmlImage = ({ uri, maxWidth }: { uri: string; maxWidth: number }): JSX.El
       source={{ uri }}
       style={{ width, height, maxWidth: '100%' }}
       resizeMode="contain"
+      // ⚠️ PLATFORM: Android-only (iOS already decodes to the target size; prop ignored there).
+      // Without it Android decodes a network image at FULL resolution — a phone-camera question
+      // photo becomes a ~48 MB bitmap and the UI stalls uploading it. "resize" downsamples at
+      // decode to roughly the view size; the aspect ratio onLoad reports is unchanged.
+      resizeMethod="resize"
       onLoad={(e) => {
         const s = e.nativeEvent?.source;
         if (s?.width && s?.height) {

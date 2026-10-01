@@ -318,8 +318,9 @@ const buildHtml = (
   selectable: boolean,
 ): string => `<!DOCTYPE html><html><head>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="${KATEX}/katex.min.css">
 <script defer src="${KATEX}/katex.min.js"></script>
 <script defer src="${KATEX}/contrib/auto-render.min.js"></script>
@@ -433,8 +434,14 @@ const buildHtml = (
       // Re-fit on width changes (rotation portrait<->landscape) — the WebView reflows but doesn't
       // reload, so without this a formula fitted for one orientation stays wrong in the other.
       window.addEventListener('resize',fp);
+      // One more fit + height post once EVERYTHING (images, web-fonts) has arrived.
+      window.addEventListener('load',fp);
     }
-    window.addEventListener('load',go);${selectable ? '' : NO_SELECT_JS}
+    // Render at DOMContentLoaded, NOT window 'load': 'load' waits for every <img> and font to
+    // finish downloading, so a question with a large image showed nothing (and then jumped) for
+    // seconds. The deferred KaTeX scripts have already run by DOMContentLoaded; images re-measure
+    // via their own onload + the 'load' fp above.
+    if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',go);}else{go();}${selectable ? '' : NO_SELECT_JS}
   </script>
 </body></html>`;
 
@@ -450,6 +457,11 @@ export interface RichTextProps {
    *  question (a WebView can take a beat to paint — without this the question area is just blank, so
    *  the student can't tell it's still loading). Off by default (options don't need it). */
   showLoadingPlaceholder?: boolean;
+  /** Opt-in tap-to-preview for inline <img> (native RichHtml path): when set, each image becomes a
+   *  hit target that calls this with its src, and the wrapper lets touches through to it
+   *  (`box-none`). Omit it and rendering/touch behaviour is exactly as before. Mirrors the
+   *  live-interactive RichText. Images inside a math/code (WebView) body are not previewable. */
+  onImagePress?: (uri: string) => void;
 }
 
 // Hybrid renderer. Math (LaTeX) content takes the WebView+KaTeX path (MathWebView, below);
@@ -468,19 +480,24 @@ export const RichText = memo(function RichText({
   pointerless = true,
   selectable = true,
   showLoadingPlaceholder = false,
+  onImagePress,
 }: RichTextProps): JSX.Element {
   // Math OR code → WebView path (KaTeX / faithful code formatting). Everything else renders
   // natively via RichHtml (faster, offline-capable, no WebView per option).
   if (!hasMath(value) && !hasCode(value)) {
-    // pointerEvents mirrors the WebView path so a parent Touchable still wins the tap.
+    // pointerEvents mirrors the WebView path so a parent Touchable still wins the tap — except
+    // when the host opted into image preview: `box-none` lets the image hit targets receive taps
+    // while the wrapper itself still never steals one.
+    const pe = onImagePress ? 'box-none' : pointerless ? 'none' : 'auto';
     return (
-      <View pointerEvents={pointerless ? 'none' : 'auto'}>
+      <View pointerEvents={pe}>
         <RichHtml
           html={value}
           fonts={RICH_FONTS}
           colors={RICH_COLORS}
           textStyle={{ color, fontSize }}
           compact
+          onImagePress={onImagePress}
         />
       </View>
     );
@@ -546,7 +563,11 @@ const MathWebView = memo(function MathWebView({
         showsVerticalScrollIndicator={false}
         showsHorizontalScrollIndicator={false}
         style={[styles.web, showPlaceholder && styles.hidden]}
-        androidLayerType="software"
+        // ⚠️ PLATFORM (Android-only prop; iOS ignores it): this was "software", which makes Android
+        // rasterize the whole WebView on the CPU — on a math question (KaTeX glyphs) or one with a
+        // large image that froze the UI for seconds. Hardware layer instead; the `opacity: 0.99` in
+        // styles.web guards the known crash when a WebView unmounts mid screen-transition.
+        androidLayerType="hardware"
         opaque={false}
       />
       {showPlaceholder ? (
@@ -559,6 +580,20 @@ const MathWebView = memo(function MathWebView({
     </View>
   );
 });
+
+// Module constant → the source identity never changes (CLAUDE.md rich-content rule 2).
+const PREWARM_SOURCE = { html: '<!DOCTYPE html><html><body></body></html>' };
+
+/** Invisible 1×1 WebView to mount on an intro / instructions screen. The FIRST WebView created in
+ *  the app pays the engine's cold-start on the UI thread (Android loads the Chromium provider; iOS
+ *  spawns the WebContent process) — without this, that cost landed on the first MATH question
+ *  mid-exam and froze the app for ~1–2 s. Paying it while the student reads the instructions makes
+ *  every later math WebView start warm. Non-interactive; safe to unmount (the engine stays loaded). */
+export const WebViewPrewarm = (): JSX.Element => (
+  <View style={styles.prewarm} pointerEvents="none">
+    <WebView source={PREWARM_SOURCE} originWhitelist={['*']} />
+  </View>
+);
 
 /** Full-screen image viewer — an absolute-fill overlay (NOT a native <Modal>, per the app
  *  rule). Shows the image contain-fit on a dim backdrop. Closes ONLY via the ✕ button —
@@ -588,9 +623,21 @@ export const ImageViewer = ({
 
 const styles = StyleSheet.create({
   richWrap: { width: '100%', overflow: 'hidden' },
-  web: { flex: 1, backgroundColor: 'transparent' },
+  // opacity 0.99 → the established react-native-webview workaround for the Android native crash
+  // when a hardware-layered WebView unmounts during a screen transition (see androidLayerType).
+  web: { flex: 1, backgroundColor: 'transparent', opacity: 0.99 },
   // Kept mounted (so it can measure) but invisible while the shimmer is up.
   hidden: { opacity: 0 },
+  // WebViewPrewarm — off-flow, invisible, 1×1 (a 0×0 view can be skipped by layout).
+  prewarm: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    width: 1,
+    height: 1,
+    opacity: 0,
+    overflow: 'hidden',
+  },
   placeholder: { ...StyleSheet.absoluteFillObject, justifyContent: 'flex-start', gap: 7 },
   viewerOverlay: {
     ...StyleSheet.absoluteFillObject,

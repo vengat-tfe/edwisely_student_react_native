@@ -85,7 +85,8 @@ export const useTrackSession = () =>
  *  at the @core/api chokepoint) and 4xx validation would just fail again → don't retry those. */
 export const useUpdateTimeSpent = () =>
   useMutation({
-    mutationFn: (vars: { questionnaireId: number; questionId: number; timetaken: number }) =>
+    // questionId omitted (undefined) for one_go → time accrues on the submission, not a question.
+    mutationFn: (vars: { questionnaireId: number; questionId?: number; timetaken: number }) =>
       subjectiveApi.updateTimeSpent(vars.questionnaireId, vars.questionId, vars.timetaken),
     retry: (failureCount, error) =>
       failureCount < 1 &&
@@ -97,14 +98,21 @@ export const useUpdateTimeSpent = () =>
 
 /** Retry TRANSIENT failures a couple of times before surfacing the error — covers a flaky
  *  mobile connection momentarily dropping a submit (the "trouble reaching the server" toast).
- *  Retries: 5xx server, plus network / timeout (no-response). NOT offline (already aborted
- *  upstream — would just fail again) and NOT 4xx validation (a real client error). */
+ *  Mirrors web: 3 attempts total, retrying ONLY network drops, timeouts, 408, 429 and 5xx. NOT
+ *  offline (already aborted upstream — would just fail again) and NOT other 4xx — that's the
+ *  server's considered answer (expired test, plagiarism conflict, roll-number mismatch, removed
+ *  student), and repeating it only delays the message the student needs. Each retry re-runs the
+ *  mutationFn → a brand-new request (no shared cancel token). */
 const retryTransient = (failureCount: number, error: unknown): boolean =>
   failureCount < 2 &&
   error instanceof ApiError &&
-  (error.kind === 'server' || error.kind === 'network' || error.kind === 'timeout');
-// Back off between retries so the connection has a moment to recover (0.8s, 1.6s).
-const retryTransientDelay = (attempt: number): number => 800 * 2 ** attempt;
+  (error.kind === 'server' ||
+    error.kind === 'network' ||
+    error.kind === 'timeout' ||
+    error.status === 408 ||
+    error.status === 429);
+// Back off between retries so the connection has a moment to recover: 1 s, then 3 s (web's policy).
+const retryTransientDelay = (attempt: number): number => (attempt === 0 ? 1000 : 3000);
 
 /** POST submitSubjectiveTestQuestion — per-Q submit. Silent: the SCREEN owns the failure UX
  *  (400 = similar-answer / conflict detection) so it can title the alert "Alert" and, crucially,
