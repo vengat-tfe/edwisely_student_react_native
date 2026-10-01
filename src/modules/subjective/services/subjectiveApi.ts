@@ -239,14 +239,24 @@ export const subjectiveApi = {
   //     linked to its canonical proctoring_events row via proctor_event_id (now REQUIRED —
   //     resolved from the getSubjectiveTest catalog by event_code, never hardcoded). The
   //     body returns cumulative counts (vs tab_switch_threshold).
+  //     `extraDetails` carries WHICH detection/reason this event was — the device-integrity
+  //     family all shares the single `warningIssued` code, so without it the server log can't
+  //     tell a VPN from an emulator. Always sent (empty when there's nothing to add) and
+  //     MATCHED server-side, so only canonical tokens go in it.
   recordProctorAction: (
     questionnaireId: number,
     action: ProctorAction,
     proctorEventId: number,
+    extraDetails = '',
   ): Promise<SubjectiveEnvelope<ProctorActionResult>> =>
     api.post<SubjectiveEnvelope<ProctorActionResult>>(
       '/questionnaireSubjective/recordProctorAction',
-      toForm({ questionnaire_id: questionnaireId, action, proctor_event_id: proctorEventId }),
+      toForm({
+        questionnaire_id: questionnaireId,
+        action,
+        proctor_event_id: proctorEventId,
+        extra_details: extraDetails,
+      }),
       // Background telemetry — a persistent 401 fails this call only; it must never run the
       // global logout seam and end the student's exam session.
       { headers: FORM_HEADERS, skipAuthLogout: true },

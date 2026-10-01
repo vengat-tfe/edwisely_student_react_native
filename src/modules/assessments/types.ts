@@ -77,6 +77,16 @@ export interface ProctorEvent {
   txt: string;
   when: string;
   sev: 'warn' | 'info';
+  /** WHICH detection/reason this event was, from the server's `extra_details` — shown beside
+   *  `txt` so a generic "Security warning" / "Auto-submitted" row says what actually happened.
+   *  Undefined when the backend didn't send the field (then the row renders as it always did). */
+  detail?: string;
+  /** How many times this event occurred, when the backend collapses repeats into one row.
+   *  Undefined or 1 ⇒ a single occurrence and no count is shown. */
+  count?: number;
+  /** When it was FIRST seen, for a collapsed row — `when` is then the LAST time, so the two
+   *  together give the duration the condition held. */
+  firstWhen?: string;
 }
 export interface Proctor {
   flagged: boolean;
@@ -590,5 +600,21 @@ export interface ObjResultsDTO {
   /** Proctoring events recorded during the attempt (getObjectiveTestResults) → the Integrity event
    *  log. `kind` = event code, `msg` = display label, `at` = "YYYY-MM-DD HH:mm:ss",
    *  `severity` = LOW | MEDIUM | HIGH. */
-  proctor_events?: { kind?: string; msg?: string; at?: string; severity?: string }[];
+  proctor_events?: {
+    kind?: string;
+    msg?: string;
+    at?: string;
+    severity?: string;
+    /** The canonical detection/reason token this event was recorded with (see
+     *  ObjProctorReport.detail). Optional — older responses don't carry it. */
+    extra_details?: string;
+    /** How many times this exact (event_code, extra_details) pair occurred, when the backend
+     *  COLLAPSES repeats into one row instead of returning each occurrence. A persistent
+     *  condition (VPN up, hotspot on) is re-detected for as long as it lasts, so collapsed it
+     *  reads "VPN detected ×146, 12:47:25 → 12:49:13" instead of 146 identical rows.
+     *  All three are optional: absent ⇒ one occurrence, rendered exactly as before. */
+    occurrence_count?: number;
+    first_seen_at?: string;
+    last_seen_at?: string;
+  }[];
 }
