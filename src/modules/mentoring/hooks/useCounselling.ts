@@ -4,6 +4,8 @@
 // own invalidations (or vice versa).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { useRealtimeChannel, type RealtimeEnvelope } from '@core/realtime';
+
 import { counsellingApi } from '../services/counsellingApi';
 import type {
   JoinWaitlistInput,
@@ -20,6 +22,49 @@ export const counsellingKeys = {
   sessions: () => [...counsellingKeys.all, 'sessions'] as const,
   waitlist: () => [...counsellingKeys.all, 'waitlist'] as const,
   invite: () => [...counsellingKeys.all, 'invite'] as const,
+};
+
+// features.id 50 → the backend's "counselling" namespace.
+const COUNSELLING_FEATURE_ID = 50;
+
+// The student's own counselling room (`counselling:{env}.{college}.student.{student_id}`).
+// student_id is pinned server-side, so the intent carries none. Mounted once from the
+// mentoring navigator (Counselling is a tab there), like useMentoringLiveFeed. Events are
+// nudges (ids + action) — each just invalidates the matching query, REST refetches.
+export const useCounsellingLiveFeed = (): void => {
+  const qc = useQueryClient();
+  const slotsRoot = [...counsellingKeys.all, 'slots'] as const;
+
+  useRealtimeChannel(
+    { featureId: COUNSELLING_FEATURE_ID, scope: 'student' },
+    {
+      onEvent: (e: RealtimeEnvelope) => {
+        switch (e.type) {
+          case 'counselling.session':
+            // Confirmed / declined / rescheduled / cancelled / completed by the counsellor.
+            void qc.invalidateQueries({ queryKey: counsellingKeys.sessions() });
+            void qc.invalidateQueries({ queryKey: slotsRoot });
+            break;
+          case 'counselling.waitlist':
+            // A slot was offered / withdrawn, or the counsellor added/removed us.
+            void qc.invalidateQueries({ queryKey: counsellingKeys.waitlist() });
+            void qc.invalidateQueries({ queryKey: counsellingKeys.sessions() });
+            break;
+          case 'counselling.referral':
+            void qc.invalidateQueries({ queryKey: counsellingKeys.invite() });
+            break;
+          case 'counselling.counsellor_changed':
+            void qc.invalidateQueries({ queryKey: counsellingKeys.me() });
+            void qc.invalidateQueries({ queryKey: counsellingKeys.counsellors() });
+            void qc.invalidateQueries({ queryKey: slotsRoot });
+            break;
+          default:
+            break;
+        }
+      },
+      onGap: () => void qc.invalidateQueries({ queryKey: counsellingKeys.all }),
+    },
+  );
 };
 
 export const useCounsellingMe = () =>

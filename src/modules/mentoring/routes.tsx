@@ -1,6 +1,7 @@
 // The module owns its routes. Mounted by the RootNavigator as a nested stack.
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
+import { useCounsellingLiveFeed } from './hooks/useCounselling';
 import { useMentoringLiveFeed } from './hooks/useMentoring';
 import { MentoringHomeScreen } from './screens/MentoringHomeScreen';
 import { MessagesScreen } from './screens/MessagesScreen';
@@ -13,6 +14,7 @@ const Stack = createNativeStackNavigator<MentoringStackParamList>();
 // pushing Messages over Home — see useMentoringLiveFeed.
 export const MentoringNavigator = (): JSX.Element => {
   useMentoringLiveFeed();
+  useCounsellingLiveFeed();
   return (
     <Stack.Navigator screenOptions={{ headerShown: false }}>
       <Stack.Screen name="MentoringHome" component={MentoringHomeScreen} />
