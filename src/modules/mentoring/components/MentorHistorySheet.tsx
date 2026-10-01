@@ -23,6 +23,7 @@ export const MentorHistorySheet = ({
     insets={insets}
   >
     <View>
+      {history.length === 0 ? <Text style={styles.empty}>No mentor history yet.</Text> : null}
       {history.map((h, i, arr) => (
         <View key={h.id} style={styles.row}>
           <View style={styles.iconCol}>
@@ -55,6 +56,7 @@ export const MentorHistorySheet = ({
 );
 
 const styles = StyleSheet.create({
+  empty: { fontSize: 12.5, color: T.muted, paddingVertical: 8 },
   row: { flexDirection: 'row', gap: 12, paddingBottom: 16 },
   iconCol: { alignItems: 'center' },
   iconCircle: {

@@ -109,6 +109,10 @@ export const FEED_META: Record<string, TypeMeta> = {
   meeting: { icon: 'calendar', tone: C.plum },
   offer: { icon: 'star', tone: C.lilac },
   mentor: { icon: 'history', tone: C.lilac },
+  // The kinds the backends actually log for a mentor (re)assignment and an
+  // HOD/mentor directive — without these they fell back to the task icon.
+  assignment: { icon: 'history', tone: C.lilac },
+  directive: { icon: 'send', tone: C.plum },
   cancel: { icon: 'calX', tone: { solid: ST.danger, soft: ST.dangerSoft, ink: '#9B2D1F' } },
   return: { icon: 'refresh', tone: { solid: ST.warning, soft: ST.warningSoft, ink: '#8A5A08' } },
   reschedule: { icon: 'refresh', tone: C.plum },
@@ -117,3 +121,22 @@ export const FEED_META: Record<string, TypeMeta> = {
   escalate: { icon: 'flag', tone: { solid: ST.danger, soft: ST.dangerSoft, ink: '#9B2D1F' } },
 };
 export const feedMeta = (kind: string): TypeMeta => FEED_META[kind] ?? FEED_META.task!;
+
+// Human labels for the feed filter chips (web FeedItemRow FEED_LABEL parity).
+const FEED_LABEL: Record<string, string> = {
+  nudge: 'Nudge',
+  task: 'Task',
+  meeting: 'Meeting',
+  reschedule: 'Reschedule',
+  note: 'Note',
+  parent: 'Parent contact',
+  escalate: 'Escalated',
+  assignment: 'Mentor',
+  mentor: 'Mentor',
+  directive: 'Directive',
+  offer: 'Offer',
+  cancel: 'Cancelled',
+  return: 'Returned',
+};
+export const feedLabel = (kind: string): string =>
+  FEED_LABEL[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1);

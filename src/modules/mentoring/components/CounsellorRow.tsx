@@ -20,7 +20,6 @@ export const CounsellorRow = ({
   onPick: (id: string) => void;
   badge?: string;
 }): JSX.Element => {
-  const detail = [counsellor.focusAreas, counsellor.languages].filter(Boolean).join(' · ');
   return (
     <Touchable
       accessibilityLabel={counsellor.name}
@@ -43,11 +42,11 @@ export const CounsellorRow = ({
             </Chip>
           ) : null}
         </View>
-        {detail ? (
-          <Text style={styles.detail} numberOfLines={1}>
-            {detail}
-          </Text>
-        ) : null}
+        {/* Fixed label — no designation / focus areas / languages here (web
+            RequestCounsellingModal parity). */}
+        <Text style={styles.detail} numberOfLines={1}>
+          Wellbeing Cell
+        </Text>
       </View>
       {selected ? <Icon.check size={15} color={C.plum.solid} /> : null}
     </Touchable>

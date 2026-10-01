@@ -1,7 +1,8 @@
 // Shared presentational atoms for the Mentoring module (1:1 with the prototype).
-import { useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
@@ -250,6 +251,25 @@ export const Card = ({
     <View style={[styles.card, style]}>{children}</View>
   );
 
+// ── RetryNotice: inline "couldn't load X · Retry" for ONE section ────
+// Used instead of a full-screen ErrorState so one failed query (feed, growth,
+// a counselling list…) doesn't take the whole screen down with it.
+export const RetryNotice = ({
+  label,
+  onRetry,
+}: {
+  label: string;
+  onRetry: () => void;
+}): JSX.Element => (
+  <View style={styles.retryNotice}>
+    <Text style={styles.retryNoticeText}>{label}</Text>
+    <Touchable accessibilityLabel="Retry" onPress={onRetry} style={styles.retryNoticeBtn}>
+      <Icon.refresh size={12} color={C.plum.solid} />
+      <Text style={styles.retryNoticeBtnText}>Retry</Text>
+    </Touchable>
+  </View>
+);
+
 // ── Tabs (horizontal scroll, icon + label + count badge) ─────────────
 export interface TabDef {
   k: string;
@@ -442,6 +462,15 @@ export const Header = ({
 );
 
 // ── Sheet: bottom-sheet shell with gradient header + scroll body + footer ──
+// Lets content inside a Sheet bring one of its own views to the TOP of the
+// sheet's scroll area — e.g. a search box whose results list sits directly
+// below it. The sheet shrinks to the space above the keyboard, so a focused
+// input near the bottom of a long body otherwise leaves everything under it
+// (the results) hidden behind the keyboard. No-op outside a Sheet.
+type SheetScrollApi = { scrollToTop: (node: View | null) => void };
+const SheetScrollContext = createContext<SheetScrollApi>({ scrollToTop: () => {} });
+export const useSheetScroll = (): SheetScrollApi => useContext(SheetScrollContext);
+
 export const Sheet = ({
   title,
   sub,
@@ -458,13 +487,38 @@ export const Sheet = ({
   footer?: ReactNode;
   tone?: Tone;
   insets: EdgeInsets;
-}): JSX.Element => (
-  // Absolute-fill overlay (NOT a root RN Modal) — a Modal is a separate native window
-  // that doesn't reliably extend behind the Android edge-to-edge system nav bar, which
-  // left an undimmed gap at the bottom where the screen behind showed through. This
-  // overlay lives inside the same view tree as the screen, so it always matches it exactly.
-  <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
-    {/* Every sheet with a footer also has a text input in its body (reason,
+}): JSX.Element => {
+  const scrollRef = useRef<ScrollView>(null);
+  const contentRef = useRef<View>(null);
+
+  const scrollToTop = useCallback((node: View | null) => {
+    const run = (): void => {
+      const content = contentRef.current;
+      if (!node || !content) return;
+      node.measureLayout(
+        content,
+        (_x, y) => scrollRef.current?.scrollTo({ y: Math.max(0, y - 8), animated: true }),
+        () => {},
+      );
+    };
+    run();
+    // The sheet only finishes shrinking once the keyboard is fully up (both
+    // platforms fire keyboardDidShow) — scroll again then, against the final size.
+    const sub = Keyboard.addListener('keyboardDidShow', () => {
+      sub.remove();
+      run();
+    });
+    setTimeout(() => sub.remove(), 1000);
+  }, []);
+  const scrollApi = useMemo(() => ({ scrollToTop }), [scrollToTop]);
+
+  return (
+    // Absolute-fill overlay (NOT a root RN Modal) — a Modal is a separate native window
+    // that doesn't reliably extend behind the Android edge-to-edge system nav bar, which
+    // left an undimmed gap at the bottom where the screen behind showed through. This
+    // overlay lives inside the same view tree as the screen, so it always matches it exactly.
+    <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+      {/* Every sheet with a footer also has a text input in its body (reason,
         note, update composer) — without this, the keyboard covers the
         footer's buttons instead of the sheet shifting up above it.
         'padding' is an iOS-shaped behavior; on Android, react-native-keyboard-
@@ -472,29 +526,29 @@ export const Sheet = ({
         flex-end-justified) overlay and collapse the body — 'height' is the
         correct behavior there (matches the same working overlay pattern in
         FacultyCounsellingMobilefe's BottomSheet). */}
-    <KeyboardAvoidingView
-      style={sheetStyles.overlay}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
-      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-      {/* Bottom safe-area clearance lives in exactly ONE place: the footer when
+      <KeyboardAvoidingView
+        style={sheetStyles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        {/* Bottom safe-area clearance lives in exactly ONE place: the footer when
           there is one (the buttons sit right above the home indicator/gesture
           bar), otherwise here on the sheet itself (for the scroll content). */}
-      <View style={[sheetStyles.sheet, !footer ? { paddingBottom: insets.bottom } : null]}>
-        <View>
-          <GradientPanel from={tone.solid} to={tone.ink} style={sheetStyles.sheetHeader}>
-            <Text style={sheetStyles.sheetTitle}>{title}</Text>
-            {sub ? <Text style={sheetStyles.sheetSub}>{sub}</Text> : null}
-          </GradientPanel>
-          {/* Rendered as a sibling ON TOP of GradientPanel (not nested inside it) so it
+        <View style={[sheetStyles.sheet, !footer ? { paddingBottom: insets.bottom } : null]}>
+          <View>
+            <GradientPanel from={tone.solid} to={tone.ink} style={sheetStyles.sheetHeader}>
+              <Text style={sheetStyles.sheetTitle}>{title}</Text>
+              {sub ? <Text style={sheetStyles.sheetSub}>{sub}</Text> : null}
+            </GradientPanel>
+            {/* Rendered as a sibling ON TOP of GradientPanel (not nested inside it) so it
               never shares a view subtree with the decorative Svg — react-native-svg's
               native view can swallow touches for overlapping siblings even with
               pointerEvents="none" on some Android paths. */}
-          <Touchable accessibilityLabel="Close" onPress={onClose} style={sheetStyles.closeBtn}>
-            <Icon.x size={15} color="#fff" />
-          </Touchable>
-        </View>
-        {/* flexShrink (NOT flex/flexGrow) is load-bearing: `sheet`'s own height is
+            <Touchable accessibilityLabel="Close" onPress={onClose} style={sheetStyles.closeBtn}>
+              <Icon.x size={15} color="#fff" />
+            </Touchable>
+          </View>
+          {/* flexShrink (NOT flex/flexGrow) is load-bearing: `sheet`'s own height is
             intrinsic (maxHeight caps it, nothing sets it), so a flex:1 ScrollView
             here — flexBasis 0% with nothing definite to grow from — collapses to
             near-zero on this RN/Fabric combo instead of taking its content size.
@@ -502,20 +556,28 @@ export const Sheet = ({
             renders in full) and only shrinks once the sheet actually hits
             maxHeight (so a tall body scrolls instead of pushing the footer off
             past the bottom) — matches FacultyCounsellingMobilefe's BottomSheet. */}
-        <ScrollView
-          style={[sheetStyles.body, { flexShrink: 1 }]}
-          contentContainerStyle={{ paddingBottom: 20 }}
-          showsVerticalScrollIndicator={false}
-        >
-          {children}
-        </ScrollView>
-        {footer ? (
-          <View style={[sheetStyles.footer, { paddingBottom: 12 + insets.bottom }]}>{footer}</View>
-        ) : null}
-      </View>
-    </KeyboardAvoidingView>
-  </View>
-);
+          <ScrollView
+            style={[sheetStyles.body, { flexShrink: 1 }]}
+            contentContainerStyle={{ paddingBottom: 20 }}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View ref={contentRef} collapsable={false}>
+              <SheetScrollContext.Provider value={scrollApi}>
+                {children}
+              </SheetScrollContext.Provider>
+            </View>
+          </ScrollView>
+          {footer ? (
+            <View style={[sheetStyles.footer, { paddingBottom: 12 + insets.bottom }]}>
+              {footer}
+            </View>
+          ) : null}
+        </View>
+      </KeyboardAvoidingView>
+    </View>
+  );
+};
 
 // ── StepDots: wizard progress (prototype StepDots) ────────────────────
 export const StepDots = ({ steps, current }: { steps: string[]; current: number }): JSX.Element => (
@@ -570,6 +632,30 @@ export const inputStyle: StyleProp<TextStyle> = {
 };
 
 const styles = StyleSheet.create({
+  retryNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: ST.warningSoft,
+    borderWidth: 1,
+    borderColor: `${ST.warning}44`,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  retryNoticeText: { flex: 1, fontSize: 12, lineHeight: 17, color: T.ink },
+  retryNoticeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  retryNoticeBtnText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: C.plum.solid },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',

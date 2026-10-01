@@ -9,6 +9,7 @@ export {
   GradientPanel,
   Header,
   HexIcon,
+  RetryNotice,
   Icon,
   Sheet,
   StepDots,

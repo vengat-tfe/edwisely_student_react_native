@@ -19,13 +19,11 @@ export interface SlotValue {
   time: string;
 }
 
-/** "Mon · 5 Aug" -> "Mon 5" — a shorter label for the day chip; the full
- * string still appears as the section heading below the chip row. */
-const shortDayLabel = (day: string): string => {
-  const [weekday, rest] = day.split(' · ');
-  const dayNum = rest?.split(' ')[0];
-  return weekday && dayNum ? `${weekday} ${dayNum}` : day;
-};
+/** "Mon · 5 Aug" -> "Mon 5 Aug" — a more compact label for the day chip that
+ * still keeps the month (a bare "Thu 1" is ambiguous when the window crosses
+ * a month boundary). The full string still appears as the section heading
+ * below the chip row. */
+const shortDayLabel = (day: string): string => day.replace(' · ', ' ');
 
 // Stable reference for the "no data yet" fallback — `slotsQ.data ?? []` would
 // otherwise create a brand-new array every render while the query is pending,
@@ -55,6 +53,7 @@ export const CounselSlotGrid = ({
   value,
   onChange,
   autoSelect,
+  onExpire,
 }: {
   counsellorId: string;
   counsellorName: string;
@@ -65,11 +64,33 @@ export const CounselSlotGrid = ({
    * own to resolve a display label from). Only applied once, while `value`
    * is still empty. */
   autoSelect?: { date: string; time24: string };
+  /** Called when the selected `value` passes (the clock moved beyond it while
+   * the grid was open) so the caller can clear it instead of submitting a
+   * slot that's already gone. */
+  onExpire?: () => void;
 }): JSX.Element => {
   const slotsQ = useCounsellorSlots(counsellorId);
   const days = slotsQ.data ?? EMPTY_DAYS;
-  const firstDayId = days[0]?.id ?? null;
+  // Open on the first day that still has a bookable slot — today can be all
+  // "past" by the afternoon, which would otherwise open on a dead day.
+  const firstDayId =
+    days.find((d) => d.slots.some((s) => !s.taken && !isSlotPast(d.id, s.time24)))?.id ??
+    days[0]?.id ??
+    null;
   const [dayId, setDayId] = useState<string | null>(null);
+
+  // Re-render every 30s so slots grey out as the clock passes them, and drop a
+  // selection that has just become past.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => clearInterval(id);
+  }, []);
+  const valuePast = !!value && isSlotPast(value.date, value.time24);
+  useEffect(() => {
+    if (valuePast) onExpire?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fire on the transition only
+  }, [valuePast]);
 
   useEffect(() => {
     setDayId(firstDayId);

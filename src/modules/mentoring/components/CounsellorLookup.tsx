@@ -1,7 +1,7 @@
 // Counsellor picker for the request wizard — your default counsellor
 // pre-picked with a "look up someone else" escape hatch, or a plain search
 // when you have no default (prototype CounsellorLookup).
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Touchable } from '@core/components';
@@ -10,7 +10,7 @@ import { counsellorMatches } from '../counsellingConstants';
 import { Icon } from '../Icons';
 import { FONTS, T } from '../theme';
 import type { Counsellor } from '../types';
-import { inputStyle } from './atoms';
+import { inputStyle, useSheetScroll } from './atoms';
 import { CounsellorRow } from './CounsellorRow';
 
 export const CounsellorLookup = ({
@@ -30,6 +30,12 @@ export const CounsellorLookup = ({
   const hasDefault = !!defaultCounsellor;
   const [expanded, setExpanded] = useState(!hasDefault);
   const [q, setQ] = useState('');
+  // Search box + results wrapper — scrolled to the top of the sheet when the
+  // search is focused so the matching counsellors below it stay visible above
+  // the keyboard instead of being pushed under it.
+  const searchRef = useRef<View>(null);
+  const { scrollToTop } = useSheetScroll();
+  const onSearchFocus = (): void => scrollToTop(searchRef.current);
 
   if (!hasDefault) {
     const filtered = counsellors.filter((c) => counsellorMatches(c, q));
@@ -39,16 +45,19 @@ export const CounsellorLookup = ({
           You don&apos;t have a default counsellor, so pick whoever feels like the right fit. Any of
           them can help.
         </Text>
-        <TextInput
-          value={q}
-          onChangeText={setQ}
-          placeholder="Search name, focus or language…"
-          placeholderTextColor={T.mutedSoft}
-          style={inputStyle}
-        />
-        {filtered.map((c) => (
-          <CounsellorRow key={c.id} counsellor={c} selected={value === c.id} onPick={onChange} />
-        ))}
+        <View ref={searchRef} collapsable={false} style={{ gap: 9 }}>
+          <TextInput
+            value={q}
+            onChangeText={setQ}
+            onFocus={onSearchFocus}
+            placeholder="Search name, focus or language…"
+            placeholderTextColor={T.mutedSoft}
+            style={inputStyle}
+          />
+          {filtered.map((c) => (
+            <CounsellorRow key={c.id} counsellor={c} selected={value === c.id} onPick={onChange} />
+          ))}
+        </View>
       </View>
     );
   }
@@ -73,11 +82,12 @@ export const CounsellorLookup = ({
           <Text style={styles.lookupBtnText}>Look up someone else</Text>
         </Touchable>
       ) : (
-        <View style={styles.expanded}>
+        <View ref={searchRef} collapsable={false} style={styles.expanded}>
           <TextInput
             autoFocus
             value={q}
             onChangeText={setQ}
+            onFocus={onSearchFocus}
             placeholder="Search name, focus or language…"
             placeholderTextColor={T.mutedSoft}
             style={inputStyle}

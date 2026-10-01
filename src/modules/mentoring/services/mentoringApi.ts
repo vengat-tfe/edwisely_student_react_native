@@ -2,7 +2,7 @@
 // host as auth, default `api` client). Keep every exported function's name/return
 // type identical to the fake API this replaced, so hooks/screens never change (see
 // ADDING_A_FEATURE.md → "No API yet?").
-import { api } from '@core/api';
+import { ApiError, api } from '@core/api';
 
 import type { PickedFile } from '../pickers';
 import type {
@@ -84,6 +84,7 @@ interface TaskListItemDTO {
   academic_year_id: number | null;
   thread_count: number;
   is_group: boolean;
+  locked?: boolean;
 }
 interface TaskAttachmentDTO {
   id: number;
@@ -115,6 +116,7 @@ interface TaskDetailDTO {
   resources: TaskAttachmentDTO[];
   my_attachments: TaskAttachmentDTO[];
   thread: TaskThreadEntryDTO[];
+  locked?: boolean;
 }
 interface MeetingDTO {
   id: number;
@@ -204,9 +206,21 @@ const mapMentor = (d: MentorDTO): MentorProfile => {
   };
 };
 
-// `from` (the previous mentor) is derived in CHRONOLOGICAL order, then the list is
-// flipped so the LATEST change is first — the history sheet shows newest on top, and the
-// Overview's "Reassigned … on <date>" banner reads `history[0]` as the most recent change.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "3 Jun 2026" for an ISO instant, read in IST (no DST, fixed +5:30) so every
+ * device shows the same calendar day regardless of its own timezone. */
+const formatIstDate = (iso: string): string => {
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return iso;
+  const ist = new Date(t + 330 * 60_000);
+  return `${ist.getUTCDate()} ${MONTHS[ist.getUTCMonth()]} ${ist.getUTCFullYear()}`;
+};
+
+// The backend has no explicit "reassigned from" — the previous row in
+// CHRONOLOGICAL order is who they moved from. Sort oldest-first, derive `from`,
+// then flip to NEWEST-first so the latest assigned mentor is always at the top
+// (history sheet) and `history[0]` is the most recent change (the overview's
+// "Reassigned to… on <date>" banner). Mirrors web getMentorHistory.
 const mapHistory = (rows: MentorHistoryEntryDTO[]): MentorHistoryEntry[] => {
   const chrono = [...rows].sort(
     (a, b) => new Date(a.assigned_at).getTime() - new Date(b.assigned_at).getTime(),
@@ -214,7 +228,7 @@ const mapHistory = (rows: MentorHistoryEntryDTO[]): MentorHistoryEntry[] => {
   return chrono
     .map((row, i) => ({
       id: String(row.id),
-      when: timeAgo(row.assigned_at) || row.assigned_at,
+      when: row.assigned_at ? formatIstDate(row.assigned_at) : '',
       to: row.mentor_name,
       from: i === 0 ? null : (chrono[i - 1]?.mentor_name ?? null),
       reason: row.reason,
@@ -235,6 +249,7 @@ const mapTask = (t: TaskListItemDTO): MentoringTask => ({
   action: t.submission_required ? 'submit' : undefined,
   group: t.is_group,
   term: t.academic_year_id != null ? String(t.academic_year_id) : undefined,
+  locked: Boolean(t.locked),
   thread: Array.from({ length: t.thread_count }, (_, i) => ({
     id: `count-${i}`,
     who: 'mentor' as const,
@@ -258,6 +273,7 @@ const mapTaskDetail = (t: TaskDetailDTO): MentoringTask => {
     due: t.due,
     status: t.status as MentoringTask['status'],
     action: t.submission_required ? 'submit' : undefined,
+    locked: Boolean(t.locked),
     note: t.note ?? undefined,
     feedback: feedbackEntry?.text,
     resources: t.resources.map((r) => ({
@@ -315,11 +331,40 @@ const mapFeedItem = (f: FeedItemDTO): FeedItem => ({
   ack: f.kind === 'nudge' ? (f.ack ?? false) : undefined,
 });
 
+/** "11:45 PM" in IST — chat times are shown in IST for every viewer, never
+ * the device's own timezone (web mentoringHelpers parity). */
+export const istTimeLabel = (iso: string): string => {
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return '';
+  const ist = new Date(t + 330 * 60_000);
+  const h = ist.getUTCHours();
+  const mm = String(ist.getUTCMinutes()).padStart(2, '0');
+  return `${h % 12 || 12}:${mm} ${h < 12 ? 'AM' : 'PM'}`;
+};
+const istDayIndex = (iso: string): number =>
+  Math.floor((new Date(iso).getTime() + 330 * 60_000) / 86_400_000);
+/** Day divider for the chat ("Today", "Yesterday", "Mon", "3 Jun 2026"), in IST. */
+export const chatDayLabel = (iso: string): string => {
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return '';
+  const days = istDayIndex(new Date().toISOString()) - istDayIndex(iso);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days > 1 && days < 7) {
+    return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][
+      new Date(t + 330 * 60_000).getUTCDay()
+    ]!;
+  }
+  return formatIstDate(iso);
+};
+export const sameChatDay = (a: string, b: string): boolean => istDayIndex(a) === istDayIndex(b);
+
 const mapChatMessage = (m: ChatMessageDTO): ChatMessage => ({
   id: String(m.id),
   who: m.sender === 'student' ? 'you' : 'mentor',
   text: m.text,
-  when: timeAgo(m.created_at),
+  when: istTimeLabel(m.created_at),
+  at: m.created_at,
 });
 
 const mapCalendarEvent = (e: CalendarEventDTO): MentoringCalendarEvent => ({
@@ -364,6 +409,13 @@ export const hasMeetingEnded = (m: { startsAt?: string; durationMinutes?: number
   const durationMs = (m.durationMinutes ?? DEFAULT_MEETING_DURATION_MINUTES) * 60_000;
   return Date.now() > start + durationMs;
 };
+
+/** The backend's own user-facing message for a failed call (this backend puts it
+ * in the envelope's `message`, surfaced as ApiError.details), or `fallback`. */
+export const serverMessage = (error: unknown, fallback: string): string =>
+  error instanceof ApiError && typeof error.details === 'string' && error.details.trim()
+    ? error.details
+    : fallback;
 
 export const slotLabel = (sel: SlotSelection | null): string =>
   !sel ? '' : sel.mode === 'slot' ? `${sel.day} · ${sel.time}` : sel.window;
@@ -481,7 +533,8 @@ export const mentoringApi = {
 
   sendMessage: async (text: string): Promise<ChatMessage> => {
     const res = await api.post<Envelope<{ id: number }>>('/studentMentoring/messages', { text });
-    return { id: String(res.data.id), who: 'you', text, when: nowLabel };
+    const at = new Date().toISOString();
+    return { id: String(res.data.id), who: 'you', text, when: istTimeLabel(at), at };
   },
 
   // /meetings/<id> GET was removed backend-side (a strict-superset duplicate of

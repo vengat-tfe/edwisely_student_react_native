@@ -40,16 +40,12 @@ export const TaskSheet = ({
   const myFiles = (task.attachments ?? []).filter((a) => a.by === 'you');
   const tone = changes ? { solid: ST.warning, soft: ST.warningSoft, ink: '#8A5A08' } : meta.tone;
 
-  const footer = done ? (
-    <Touchable
-      accessibilityLabel="Close"
-      onPress={onClose}
-      style={[footerStyles.btn, footerStyles.ghost, { flex: 1 }]}
-    >
-      <Text style={footerStyles.ghostText}>Close</Text>
-    </Touchable>
-  ) : isSubmit ? (
-    <>
+  const locked = !!task.locked;
+  // Nothing left for the student to do on a done / in-review / locked task —
+  // only the mentor's review (or a deadline extension) moves it forward, and
+  // the backend rejects submit / mark-done on a locked task anyway.
+  const footer =
+    done || inReview || locked ? (
       <Touchable
         accessibilityLabel="Close"
         onPress={onClose}
@@ -57,35 +53,46 @@ export const TaskSheet = ({
       >
         <Text style={footerStyles.ghostText}>Close</Text>
       </Touchable>
-      <Touchable
-        accessibilityLabel={changes ? 'Resubmit' : 'Submit'}
-        onPress={() => picked && onSubmit(task.id, picked)}
-        disabled={!picked}
-        style={[footerStyles.btn, footerStyles.primary, { flex: 1, opacity: picked ? 1 : 0.5 }]}
-      >
-        <Icon.upload size={14} color="#fff" />
-        <Text style={footerStyles.primaryText}>{changes ? 'Resubmit' : 'Submit'}</Text>
-      </Touchable>
-    </>
-  ) : (
-    <>
-      <Touchable
-        accessibilityLabel="Close"
-        onPress={onClose}
-        style={[footerStyles.btn, footerStyles.ghost, { flex: 1 }]}
-      >
-        <Text style={footerStyles.ghostText}>Close</Text>
-      </Touchable>
-      <Touchable
-        accessibilityLabel="Mark done"
-        onPress={() => onMarkDone(task.id)}
-        style={[footerStyles.btn, { flex: 1, backgroundColor: ST.success }]}
-      >
-        <Icon.check size={14} color="#fff" />
-        <Text style={footerStyles.primaryText}>Mark done</Text>
-      </Touchable>
-    </>
-  );
+    ) : isSubmit ? (
+      <>
+        <Touchable
+          accessibilityLabel="Close"
+          onPress={onClose}
+          style={[footerStyles.btn, footerStyles.ghost, { flex: 1 }]}
+        >
+          <Text style={footerStyles.ghostText}>Close</Text>
+        </Touchable>
+        <Touchable
+          accessibilityLabel={changes ? 'Resubmit' : 'Submit for review'}
+          onPress={() => picked && onSubmit(task.id, picked)}
+          disabled={!picked}
+          style={[footerStyles.btn, footerStyles.primary, { flex: 1, opacity: picked ? 1 : 0.5 }]}
+        >
+          <Icon.upload size={14} color="#fff" />
+          <Text style={footerStyles.primaryText}>{changes ? 'Resubmit' : 'Submit for review'}</Text>
+        </Touchable>
+      </>
+    ) : (
+      <>
+        <Touchable
+          accessibilityLabel="Close"
+          onPress={onClose}
+          style={[footerStyles.btn, footerStyles.ghost, { flex: 1 }]}
+        >
+          <Text style={footerStyles.ghostText}>Close</Text>
+        </Touchable>
+        {/* Backend moves the task to 'submitted' (awaiting the mentor's review),
+          not straight to done — label it as what it actually does. */}
+        <Touchable
+          accessibilityLabel={changes ? 'Resubmit' : 'Submit for review'}
+          onPress={() => onMarkDone(task.id)}
+          style={[footerStyles.btn, { flex: 1, backgroundColor: ST.success }]}
+        >
+          <Icon.check size={14} color="#fff" />
+          <Text style={footerStyles.primaryText}>{changes ? 'Resubmit' : 'Submit for review'}</Text>
+        </Touchable>
+      </>
+    );
 
   return (
     <Sheet
@@ -112,6 +119,16 @@ export const TaskSheet = ({
             <Text style={styles.warningLabel}>Changes requested</Text>
           </View>
           <Text style={styles.warningText}>{task.feedback}</Text>
+        </View>
+      ) : null}
+
+      {locked && !done && !inReview ? (
+        <View style={styles.lockBox}>
+          <Icon.lock size={14} color={ST.danger} />
+          <Text style={styles.lockText}>
+            This task&apos;s deadline has passed — ask your mentor to extend it if you still need to
+            submit.
+          </Text>
         </View>
       ) : null}
 
@@ -177,7 +194,7 @@ export const TaskSheet = ({
               })}
             </View>
           ) : null}
-          {picked ? (
+          {locked ? null : picked ? (
             <View style={styles.pickedRow}>
               <FileChip name={picked.name} iconName="fileText" tone={meta.tone} by="you" />
               <Touchable
@@ -304,6 +321,19 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   infoText: { fontSize: 12, color: T.ink },
+  lockBox: {
+    backgroundColor: ST.dangerSoft,
+    borderWidth: 1,
+    borderColor: `${ST.danger}33`,
+    borderRadius: 11,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    marginBottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  lockText: { flex: 1, fontSize: 12, lineHeight: 17, color: ST.danger },
   note: {
     fontSize: 13,
     color: T.ink,

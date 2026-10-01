@@ -11,13 +11,17 @@ import { C, FONTS, ST, T } from '../theme';
 import type { Counsellor, WaitlistEntry } from '../types';
 import { Card, Chip } from './atoms';
 
-/** Returns `null` once the offer has actually expired (or its timestamp is
- * unparseable) rather than clamping to a false "1 hour left". */
-const hoursUntil = (iso: string): number | null => {
-  const ms = new Date(iso).getTime();
-  if (Number.isNaN(ms)) return null;
-  const hours = Math.round((ms - Date.now()) / 3_600_000);
-  return hours > 0 ? hours : null;
+/** Human "time left" on an offer ("5 hours", "40 minutes"), or `null` once it
+ * has actually expired / is unparseable. Minutes below an hour — rounding to
+ * whole hours used to turn a still-valid offer with <30 min left into "0" and
+ * show it as expired (the backend is the real expiry gate, with a 409). */
+const timeLeft = (iso: string): string | null => {
+  const ms = new Date(iso).getTime() - Date.now();
+  if (Number.isNaN(ms) || ms <= 0) return null;
+  const hours = Math.floor(ms / 3_600_000);
+  if (hours >= 1) return `${hours} hour${hours === 1 ? '' : 's'}`;
+  const mins = Math.max(1, Math.floor(ms / 60_000));
+  return `${mins} minute${mins === 1 ? '' : 's'}`;
 };
 
 export const WaitlistCard = ({
@@ -84,24 +88,24 @@ export const WaitlistCard = ({
             has come free and is being held for you.
           </Text>
           {(() => {
-            const hours = hoursUntil(entry.offer.expiresAt);
+            const left = timeLeft(entry.offer.expiresAt);
             return (
               <Text style={styles.offerSub}>
-                {hours == null
+                {left == null
                   ? 'This offer has expired — decline it to keep your place on the list.'
-                  : `Yours for the next ${hours} hours. If it doesn't suit, say so and you keep your place.`}
+                  : `Yours for the next ${left}. If it doesn't suit, say so and you keep your place.`}
               </Text>
             );
           })()}
           <View style={styles.rowGap7}>
             <Touchable
               accessibilityLabel="Take this slot"
-              disabled={hoursUntil(entry.offer.expiresAt) == null}
+              disabled={timeLeft(entry.offer.expiresAt) == null}
               onPress={() => onAccept(entry)}
               style={[
                 styles.smallBtn,
                 styles.smallBtnPrimary,
-                { flex: 1, opacity: hoursUntil(entry.offer.expiresAt) == null ? 0.5 : 1 },
+                { flex: 1, opacity: timeLeft(entry.offer.expiresAt) == null ? 0.5 : 1 },
               ]}
             >
               <Icon.check size={12} color="#fff" />
@@ -130,6 +134,12 @@ export const WaitlistCard = ({
               <Text style={styles.waitMetaText}>Joined {entry.joinedOn}</Text>
             </View>
           </View>
+          {entry.note ? (
+            <Text style={styles.youSaid}>
+              <Text style={styles.youSaidLabel}>You said: </Text>
+              {entry.note}
+            </Text>
+          ) : null}
           <Text style={styles.waitNote}>
             Position can change — someone in more urgent need may be seen first. That isn&apos;t a
             judgement about you.
@@ -149,6 +159,8 @@ export const WaitlistCard = ({
 };
 
 const styles = StyleSheet.create({
+  youSaid: { fontSize: 12, lineHeight: 18, color: T.muted, marginTop: 6 },
+  youSaidLabel: { fontFamily: FONTS.sansSemibold, color: T.ink },
   icon: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   counsellorName: { fontSize: 11.5, color: T.muted, marginTop: 3 },

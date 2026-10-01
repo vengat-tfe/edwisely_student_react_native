@@ -32,14 +32,20 @@ export const MentorCard = ({
         <Text style={styles.name}>{mentor.name}</Text>
         <Text style={styles.role}>{mentor.role}</Text>
         <View style={styles.metaCol}>
-          <View style={styles.metaRow}>
-            <Icon.clock size={11} color="rgba(255,255,255,0.8)" />
-            <Text style={styles.metaText}>Last met {mentor.lastMet}</Text>
-          </View>
-          <View style={styles.metaRow}>
-            <Icon.user size={11} color="rgba(255,255,255,0.8)" />
-            <Text style={styles.metaText}>Your mentor since {mentor.since}</Text>
-          </View>
+          {/* The backend sends null for a mentor never met / with no assignment
+              date — skip the row rather than render a dangling "Last met ". */}
+          {mentor.lastMet ? (
+            <View style={styles.metaRow}>
+              <Icon.clock size={11} color="rgba(255,255,255,0.8)" />
+              <Text style={styles.metaText}>Last met {mentor.lastMet}</Text>
+            </View>
+          ) : null}
+          {mentor.since ? (
+            <View style={styles.metaRow}>
+              <Icon.user size={11} color="rgba(255,255,255,0.8)" />
+              <Text style={styles.metaText}>Your mentor since {mentor.since}</Text>
+            </View>
+          ) : null}
         </View>
       </View>
     </View>

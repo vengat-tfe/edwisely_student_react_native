@@ -77,6 +77,9 @@ export const CounsellingTab = ({
   const defaultCounsellor = defaultCounsellorId
     ? counsellors.find((c) => c.id === defaultCounsellorId)
     : undefined;
+  const directoryCounsellors = defaultCounsellor
+    ? counsellors.filter((c) => c.id !== defaultCounsellor.id)
+    : counsellors;
 
   const counsellorFor = (id: string): Counsellor =>
     counsellors.find((c) => c.id === id) ?? fallbackCounsellor(id);
@@ -280,22 +283,29 @@ export const CounsellingTab = ({
         )}
       </View>
 
-      {!defaultCounsellor ? (
+      {/* The assigned counsellor is only a default, not a restriction — the
+          directory stays available either way. Once assigned, they're dropped
+          from it (their own hero card + open slots below already cover them)
+          and it becomes "Other counsellors" (web CounsellingTab parity). */}
+      {directoryCounsellors.length > 0 || !defaultCounsellor ? (
         <View>
-          <SubHead label="Choose a counsellor" />
+          <SubHead label={defaultCounsellor ? 'Other counsellors' : 'Choose a counsellor'} />
           <Text style={styles.introText}>
-            Every counsellor sees any student — pick on fit, not on rank. Each card shows their own
-            open times.
+            {defaultCounsellor
+              ? "Prefer someone else for this session? You're never limited to your default."
+              : 'Every counsellor sees any student — pick on fit, not on rank. Each card shows their own open times.'}
           </Text>
           <CounsellorDirectory
-            counsellors={counsellors}
+            counsellors={directoryCounsellors}
             waitlist={waitlist}
             onPick={(id) => onOpenRequest({ counsellorId: id })}
             onPickSlot={(id, date, time24) => onOpenRequest({ counsellorId: id, date, time24 })}
             onJoinWaitlist={onOpenWaitlistJoin}
           />
         </View>
-      ) : (
+      ) : null}
+
+      {defaultCounsellor ? (
         <View>
           <SubHead label="Open slots" />
           <Card>
@@ -317,7 +327,7 @@ export const CounsellingTab = ({
             />
           </Card>
         </View>
-      )}
+      ) : null}
 
       <View>
         <SubHead label={`Past sessions · ${pastSessions.length}`} />
@@ -371,6 +381,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     height: 36,
+    paddingHorizontal: 16,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.32)',
@@ -400,6 +411,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     height: 42,
+    // Without this the button shrink-wraps its text edge-to-edge inside the
+    // centred "No sessions booked" card (emptyCard alignItems:'center').
+    paddingHorizontal: 16,
     borderRadius: 10,
     backgroundColor: C.plum.solid,
     marginTop: 12,

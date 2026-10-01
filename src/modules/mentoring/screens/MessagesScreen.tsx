@@ -6,7 +6,7 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiError } from '@core/api';
-import { Loader, Touchable } from '@core/components';
+import { EmptyState, ErrorState, Loader, Touchable } from '@core/components';
 import { showToast } from '@core/utils';
 
 import { Header, Icon } from '../components';
@@ -17,6 +17,7 @@ import {
   useMentoringThread,
   useSendMessage,
 } from '../hooks/useMentoring';
+import { chatDayLabel, sameChatDay } from '../services/mentoringApi';
 import { C, FONTS, T } from '../theme';
 import type { ChatMessage } from '../types';
 
@@ -57,6 +58,35 @@ export const MessagesScreen = (): JSX.Element => {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- markRead identity is unstable
   }, [mentorMsgCount]);
 
+  // A 404 on either query means no active mentor (never assigned, or just
+  // unassigned) — a real state, not a load that will ever finish.
+  const isNotFound = (e: unknown): boolean => e instanceof ApiError && e.kind === 'notFound';
+  if (isNotFound(mentorQ.error) || isNotFound(threadQ.error)) {
+    return (
+      <View style={[styles.fill, { paddingTop: insets.top }]}>
+        <EmptyState
+          title="No active mentor assigned yet"
+          body="Once a mentor is assigned to you, you can message them here."
+          actionLabel="Go back"
+          onAction={() => navigation.goBack()}
+        />
+      </View>
+    );
+  }
+  const failed = mentorQ.isError ? mentorQ : threadQ.isError ? threadQ : null;
+  if (failed && !(mentorQ.data && threadQ.data)) {
+    return (
+      <View style={[styles.fill, { paddingTop: insets.top }]}>
+        <ErrorState
+          error={failed.error}
+          onRetry={() => {
+            void mentorQ.refetch();
+            void threadQ.refetch();
+          }}
+        />
+      </View>
+    );
+  }
   if (!mentorQ.data || !threadQ.data) {
     return (
       <View style={styles.fill}>
@@ -111,38 +141,47 @@ export const MessagesScreen = (): JSX.Element => {
           didInitialScroll.current = true;
         }}
       >
-        {thread.map((m: ChatMessage) => {
+        {thread.map((m: ChatMessage, i: number) => {
           const mine = m.who === 'you';
+          const prev = thread[i - 1];
+          // A divider before the first message of each IST day.
+          const showDay = !!m.at && (!prev?.at || !sameChatDay(prev.at, m.at));
           return (
-            <View
-              key={m.id}
-              style={[styles.msgRow, { justifyContent: mine ? 'flex-end' : 'flex-start' }]}
-            >
-              <View
-                style={[
-                  styles.bubble,
-                  mine
-                    ? { backgroundColor: C.plum.solid, borderBottomRightRadius: 4 }
-                    : {
-                        backgroundColor: T.surface,
-                        borderWidth: 1,
-                        borderColor: T.line,
-                        borderBottomLeftRadius: 4,
-                      },
-                ]}
-              >
-                <Text style={[styles.msgText, { color: mine ? '#fff' : T.ink }]}>{m.text}</Text>
-                <Text
+            <View key={m.id} style={{ gap: 10 }}>
+              {showDay ? (
+                <View style={styles.dayDivider}>
+                  <View style={styles.dayLine} />
+                  <Text style={styles.dayLabel}>{chatDayLabel(m.at!)}</Text>
+                  <View style={styles.dayLine} />
+                </View>
+              ) : null}
+              <View style={[styles.msgRow, { justifyContent: mine ? 'flex-end' : 'flex-start' }]}>
+                <View
                   style={[
-                    styles.msgWhen,
-                    {
-                      color: mine ? 'rgba(255,255,255,0.75)' : T.mutedSoft,
-                      textAlign: mine ? 'right' : 'left',
-                    },
+                    styles.bubble,
+                    mine
+                      ? { backgroundColor: C.plum.solid, borderBottomRightRadius: 4 }
+                      : {
+                          backgroundColor: T.surface,
+                          borderWidth: 1,
+                          borderColor: T.line,
+                          borderBottomLeftRadius: 4,
+                        },
                   ]}
                 >
-                  {m.when}
-                </Text>
+                  <Text style={[styles.msgText, { color: mine ? '#fff' : T.ink }]}>{m.text}</Text>
+                  <Text
+                    style={[
+                      styles.msgWhen,
+                      {
+                        color: mine ? 'rgba(255,255,255,0.75)' : T.mutedSoft,
+                        textAlign: mine ? 'right' : 'left',
+                      },
+                    ]}
+                  >
+                    {m.when}
+                  </Text>
+                </View>
               </View>
             </View>
           );
@@ -187,6 +226,9 @@ const styles = StyleSheet.create({
   scroll: { flex: 1 },
   scrollContent: { padding: 16, gap: 10 },
   msgRow: { flexDirection: 'row' },
+  dayDivider: { flexDirection: 'row', alignItems: 'center', gap: 8, marginVertical: 4 },
+  dayLine: { flex: 1, height: 1, backgroundColor: T.lineSoft },
+  dayLabel: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.mutedSoft },
   bubble: { maxWidth: '78%', paddingVertical: 9, paddingHorizontal: 13, borderRadius: 14 },
   msgText: { fontSize: 13.5, lineHeight: 19 },
   msgWhen: { fontSize: 9.5, fontFamily: FONTS.mono, marginTop: 3 },

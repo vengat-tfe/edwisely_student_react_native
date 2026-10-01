@@ -43,6 +43,7 @@ import {
   MeetingCard,
   Phq9Sheet,
   RequestCounsellingSheet,
+  RetryNotice,
   RequestSheet,
   RescheduleSheet,
   SessionDetailSheet,
@@ -72,8 +73,8 @@ import {
   useTerms,
   useUnreadMessageCount,
 } from '../hooks/useMentoring';
-import { hasMeetingEnded } from '../services/mentoringApi';
-import { C, FONTS, ST, T, feedMeta } from '../theme';
+import { hasMeetingEnded, serverMessage } from '../services/mentoringApi';
+import { C, FONTS, ST, T, feedLabel, feedMeta } from '../theme';
 import { CounsellingTab, type RequestSheetTarget } from './CounsellingTab';
 import type {
   Counsellor,
@@ -83,6 +84,7 @@ import type {
   GrowthSummary,
   JoinWaitlistInput,
   Meeting,
+  MentorHistoryEntry,
   MentorProfile,
   MentoringStackParamList,
   MentoringTask,
@@ -97,13 +99,12 @@ import type {
 
 type Nav = NativeStackNavigationProp<MentoringStackParamList>;
 type TabKey = 'overview' | 'tasks' | 'meetings' | 'growth' | 'counselling';
-type MeetingModeFilter = 'all' | '1:1' | 'group' | 'parent';
+type MeetingModeFilter = 'all' | '1:1' | 'group';
 
 const HIST_TYPES: { id: MeetingModeFilter; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: '1:1', label: '1:1' },
   { id: 'group', label: 'Group' },
-  { id: 'parent', label: 'Parent' },
 ];
 
 export const MentoringHomeScreen = (): JSX.Element => {
@@ -183,31 +184,25 @@ export const MentoringHomeScreen = (): JSX.Element => {
 
   // `!== undefined` (not truthy) because growth legitimately resolves to `null`
   // once loaded (no insight generated yet) — that's a loaded state, not pending.
+  // Only the mentor is blocking (every section needs it). The rest just need to
+  // have SETTLED — loaded or failed — so the first paint doesn't jump; a failed
+  // one shows an inline RetryNotice in its own section instead of taking the
+  // whole screen down (web parity). Slots aren't waited on at all: they're only
+  // used inside the request / reschedule sheets.
+  const settled = (q: { data: unknown; isError: boolean }): boolean =>
+    q.data !== undefined || q.isError;
   const ready =
     mentorQ.data !== undefined &&
-    historyQ.data !== undefined &&
-    slotsQ.data !== undefined &&
-    tasksQ.data !== undefined &&
-    meetingsQ.data !== undefined &&
-    feedQ.data !== undefined &&
-    growthQ.data !== undefined;
+    settled(historyQ) &&
+    settled(tasksQ) &&
+    settled(meetingsQ) &&
+    settled(feedQ) &&
+    settled(growthQ);
 
   // Not having a mentor assigned yet is a normal state for some students, not a
   // crash — give it its own friendly screen instead of the generic error state.
   const mentorNotFound =
     mentorQ.isError && mentorQ.error instanceof ApiError && mentorQ.error.kind === 'notFound';
-
-  const erroredQuery = [
-    mentorNotFound ? null : mentorQ,
-    historyQ,
-    slotsQ,
-    tasksQ,
-    meetingsQ,
-    feedQ,
-    growthQ,
-  ]
-    .filter((q): q is NonNullable<typeof q> => q !== null)
-    .find((q) => q.isError);
 
   if (mentorNotFound) {
     return (
@@ -222,21 +217,10 @@ export const MentoringHomeScreen = (): JSX.Element => {
     );
   }
 
-  if (erroredQuery) {
+  if (mentorQ.isError) {
     return (
       <Screen scroll={false} padded={false}>
-        <ErrorState
-          error={erroredQuery.error}
-          onRetry={() => {
-            mentorQ.refetch();
-            historyQ.refetch();
-            slotsQ.refetch();
-            tasksQ.refetch();
-            meetingsQ.refetch();
-            feedQ.refetch();
-            growthQ.refetch();
-          }}
-        />
+        <ErrorState error={mentorQ.error} onRetry={() => mentorQ.refetch()} />
       </Screen>
     );
   }
@@ -250,19 +234,29 @@ export const MentoringHomeScreen = (): JSX.Element => {
   }
 
   const mentor = mentorQ.data!;
-  const history = historyQ.data!;
-  const slots = slotsQ.data!;
-  const tasks = tasksQ.data!;
-  const meetings = meetingsQ.data!;
-  const feed = feedQ.data!;
-  const growth = growthQ.data!;
-  const terms: Term[] = [{ id: 'all', label: 'All terms' }, ...(termsQ.data ?? [])];
+  const history = historyQ.data ?? [];
+  const slots = slotsQ.data ?? [];
+  // Placement tasks belong to the Placements module, not mentoring — hidden from
+  // the lists and the counts (web parity).
+  const tasks = (tasksQ.data ?? []).filter((t: MentoringTask) => t.type !== 'Placement');
+  const meetings = meetingsQ.data ?? [];
+  const feed = feedQ.data ?? [];
+  const growth = growthQ.data ?? null;
+  const allTermsChip: Term = { id: 'all', label: 'All terms' };
 
   const open = tasks.filter((t: MentoringTask) => t.status !== 'done');
   const doneTasks = tasks.filter((t: MentoringTask) => t.status === 'done');
   const doneFiltered = doneTasks.filter(
     (t: MentoringTask) => taskTerm === 'all' || t.term === taskTerm,
   );
+  // Term chips only for terms that actually have items — an empty term chip is
+  // just a dead end (web TasksTab/MeetingsTab parity). The row itself is hidden
+  // when there's at most one such term (see the tabs).
+  const termsWith = (has: (id: string) => boolean): Term[] => [
+    allTermsChip,
+    ...(termsQ.data ?? []).filter((tm) => has(tm.id)),
+  ];
+  const taskTerms = termsWith((id) => doneTasks.some((t: MentoringTask) => t.term === id));
   const inTerm = (m: Meeting): boolean => term === 'all' || m.term === term;
   // 'ongoing' (mentor started the meeting) counts as upcoming, not history — it's
   // still in progress, not done/cancelled. hasMeetingEnded moves a meeting whose
@@ -278,6 +272,12 @@ export const MentoringHomeScreen = (): JSX.Element => {
       (m.status === 'done' || m.status === 'cancelled' || hasMeetingEnded(m)) && inTerm(m),
   );
   const historyMeetings = pastAll.filter((m: Meeting) => mtype === 'all' || m.mode === mtype);
+  const meetingTerms = termsWith((id) =>
+    meetings.some(
+      (m: Meeting) =>
+        m.term === id && (m.status === 'done' || m.status === 'cancelled' || hasMeetingEnded(m)),
+    ),
+  );
   // An ongoing meeting is the most urgent "up next" card, so it wins over a merely
   // scheduled one.
   const nextMeeting =
@@ -285,17 +285,16 @@ export const MentoringHomeScreen = (): JSX.Element => {
     meetings.find((m: Meeting) => m.status === 'scheduled' && !hasMeetingEnded(m));
   const unreadFeed = feed.filter((f: FeedItem) => f.kind === 'nudge' && !f.ack).length;
 
+  // `me` (default counsellor) and the counsellor list shape the whole tab, so
+  // they block it; sessions / waitlist only fill their own sections, so a
+  // failure there is an inline RetryNotice instead of erroring the entire tab.
   const counsellingReady =
     counsellingMeQ.data !== undefined &&
     counsellorsQ.data !== undefined &&
-    counsellingSessionsQ.data !== undefined &&
-    counsellingWaitlistQ.data !== undefined;
-  const counsellingErroredQuery = [
-    counsellingMeQ,
-    counsellorsQ,
-    counsellingSessionsQ,
-    counsellingWaitlistQ,
-  ].find((q) => q.isError);
+    settled(counsellingSessionsQ) &&
+    settled(counsellingWaitlistQ);
+  const counsellingErroredQuery = [counsellingMeQ, counsellorsQ].find((q) => q.isError);
+  const counsellingSectionFailed = counsellingSessionsQ.isError || counsellingWaitlistQ.isError;
   const counsellors = counsellorsQ.data ?? [];
   const counsellingSessions = counsellingSessionsQ.data ?? [];
   const counsellingWaitlist = counsellingWaitlistQ.data ?? [];
@@ -306,7 +305,10 @@ export const MentoringHomeScreen = (): JSX.Element => {
   const counsellingActiveCount = counsellingSessions.filter(
     (s) => s.status === 'requested' || s.status === 'confirmed' || s.status === 'reschedule',
   ).length;
-  const lastChange = history[0];
+  // History is newest-first, so [0] is the latest assignment — but only a real
+  // REassignment (it has a `from`) earns the banner; a student who's only ever
+  // had the one mentor has nothing to announce.
+  const lastChange = history[0]?.from ? history[0] : undefined;
   // Real detail once it's loaded; until then, an instant preview from the list
   // item (correct title/status/due) with an EMPTY thread — never the list's
   // fake placeholder thread (wrong "who", blank text) while detail is in flight.
@@ -324,7 +326,7 @@ export const MentoringHomeScreen = (): JSX.Element => {
     markDone.mutate(id, {
       onSuccess: () => {
         setOpenTaskId(null);
-        showToast('Marked done · your mentor notified');
+        showToast('Submitted for review · your mentor notified');
       },
     });
   };
@@ -341,6 +343,12 @@ export const MentoringHomeScreen = (): JSX.Element => {
         },
       },
     );
+  };
+  // Slots aren't blocking on first paint — if that fetch failed, retry it as the
+  // request sheet opens so the picker gets real availability.
+  const openMeetingRequest = (): void => {
+    if (slotsQ.isError) void slotsQ.refetch();
+    setRequestOpen(true);
   };
   const handleRequestMeeting = (input: RequestMeetingInput): void => {
     requestMeeting.mutate(input, {
@@ -359,10 +367,12 @@ export const MentoringHomeScreen = (): JSX.Element => {
           showToast('Your mentor has changed — refreshing your mentor info');
           return;
         }
-        // Most likely someone else just took the same slot (409) - refresh
-        // so the picker drops it instead of letting the student retry blind.
+        // 409 is EITHER "someone just took that slot" OR "you already have a
+        // pending request with this mentor" — show the backend's own reason so
+        // the student isn't sent round picking new slots for the second case.
+        // Refresh slots either way so a taken one drops out of the picker.
         void slotsQ.refetch();
-        showToast('That slot just got taken — pick another time');
+        showToast(serverMessage(error, 'That slot just got taken — pick another time'));
       },
     });
   };
@@ -374,6 +384,7 @@ export const MentoringHomeScreen = (): JSX.Element => {
           setRescheduleMt(null);
           showToast('New time requested');
         },
+        onError: () => void slotsQ.refetch(),
       },
     );
   };
@@ -416,6 +427,32 @@ export const MentoringHomeScreen = (): JSX.Element => {
     });
   };
 
+  // Which of THIS tab's own queries failed → one inline notice above it.
+  const failedFor: Record<
+    TabKey,
+    { q: { isError: boolean; refetch: () => unknown }; l: string }[]
+  > = {
+    overview: [
+      { q: tasksQ, l: 'to-dos' },
+      { q: meetingsQ, l: 'meetings' },
+      { q: feedQ, l: 'activity' },
+      { q: growthQ, l: 'growth summary' },
+      { q: historyQ, l: 'mentor history' },
+    ],
+    tasks: [{ q: tasksQ, l: 'to-dos' }],
+    meetings: [{ q: meetingsQ, l: 'meetings' }],
+    growth: [{ q: growthQ, l: 'growth summary' }],
+    counselling: [],
+  };
+  const failedNow = failedFor[tab].filter((f) => f.q.isError);
+  const sectionNotice =
+    failedNow.length > 0 ? (
+      <RetryNotice
+        label={`Couldn't load your ${failedNow.map((f) => f.l).join(', ')}.`}
+        onRetry={() => failedNow.forEach((f) => void f.q.refetch())}
+      />
+    ) : null;
+
   const openCounselRequest = (target?: RequestSheetTarget): void =>
     setCounselRequestOpen(target ?? {});
   const handleCounselRequestSubmit = (input: RequestCounsellingInput): void => {
@@ -423,13 +460,20 @@ export const MentoringHomeScreen = (): JSX.Element => {
     requestCounsellingSession.mutate(input, {
       onSuccess: () => {
         setCounselRequestOpen(null);
+        // Keyed off the FINAL urgency — a manually chosen Priority counts too,
+        // not just one auto-raised by PHQ-9 item 9 (web parity).
         showToast(
-          input.phq && input.phq.item9 > 0
+          input.urgency === 'priority'
             ? 'Sent as priority · your counsellor notified'
             : 'Request sent · awaiting confirmation',
         );
       },
-      onError: () => showToast('That slot just got taken — pick another time'),
+      onError: (error) =>
+        showToast(
+          error instanceof ApiError && error.status === 409
+            ? 'That slot just got taken — pick another time'
+            : serverMessage(error, 'Failed to send request'),
+        ),
       onSettled: () => hideLoader(),
     });
   };
@@ -453,7 +497,12 @@ export const MentoringHomeScreen = (): JSX.Element => {
         setCounselMoveSess(null);
         showToast('New time requested');
       },
-      onError: () => showToast('That slot just got taken — pick another time'),
+      onError: (error) =>
+        showToast(
+          error instanceof ApiError && error.status === 409
+            ? 'That slot just got taken — pick another time'
+            : serverMessage(error, 'Failed to request new time'),
+        ),
       onSettled: () => hideLoader(),
     });
   };
@@ -553,6 +602,7 @@ export const MentoringHomeScreen = (): JSX.Element => {
         contentContainerStyle={styles.body}
         showsVerticalScrollIndicator={false}
       >
+        {sectionNotice ? <View style={{ marginBottom: 14 }}>{sectionNotice}</View> : null}
         {tab === 'overview' ? (
           <OverviewTab
             mentor={mentor}
@@ -561,9 +611,9 @@ export const MentoringHomeScreen = (): JSX.Element => {
             growth={growth}
             feed={feed}
             unreadFeed={unreadFeed}
-            lastChangeWhen={lastChange?.when}
+            lastChange={lastChange}
             onMessage={() => navigation.navigate('Messages')}
-            onRequest={() => setRequestOpen(true)}
+            onRequest={openMeetingRequest}
             onOpenTask={setOpenTaskId}
             onSeeAllTasks={() => setTab('tasks')}
             onSeeAllMeetings={() => setTab('meetings')}
@@ -579,7 +629,7 @@ export const MentoringHomeScreen = (): JSX.Element => {
             open={open}
             doneTasks={doneTasks}
             doneFiltered={doneFiltered}
-            terms={terms}
+            terms={taskTerms}
             taskTerm={taskTerm}
             setTaskTerm={setTaskTerm}
             onOpenTask={setOpenTaskId}
@@ -590,12 +640,12 @@ export const MentoringHomeScreen = (): JSX.Element => {
             upcoming={upcoming}
             pastAll={pastAll}
             history={historyMeetings}
-            terms={terms}
+            terms={meetingTerms}
             term={term}
             setTerm={setTerm}
             mtype={mtype}
             setMtype={setMtype}
-            onRequest={() => setRequestOpen(true)}
+            onRequest={openMeetingRequest}
             onJoin={handleJoin}
             onCalendar={handleCalendar}
             onReschedule={setRescheduleMt}
@@ -609,8 +659,6 @@ export const MentoringHomeScreen = (): JSX.Element => {
               onRetry={() => {
                 counsellingMeQ.refetch();
                 counsellorsQ.refetch();
-                counsellingSessionsQ.refetch();
-                counsellingWaitlistQ.refetch();
               }}
             />
           ) : !counsellingReady ? (
@@ -618,24 +666,35 @@ export const MentoringHomeScreen = (): JSX.Element => {
               <Loader label="Loading the Wellbeing Cell…" color={C.plum.solid} />
             </View>
           ) : (
-            <CounsellingTab
-              counsellors={counsellors}
-              sessions={counsellingSessions}
-              waitlist={counsellingWaitlist}
-              invite={counsellingInvite}
-              defaultCounsellorId={counsellingDefaultId}
-              onOpenRequest={openCounselRequest}
-              onOpenDetail={setCounselDetailSess}
-              onOpenCancel={setCounselCancelSess}
-              onOpenMove={setCounselMoveSess}
-              onOpenPhq={setCounselPhqSess}
-              onOpenWaitlistJoin={setCounselWaitForId}
-              onAcceptTime={handleCounselAcceptTime}
-              onAcceptOffer={handleCounselAcceptOffer}
-              onDeclineOffer={handleCounselDeclineOffer}
-              onLeaveWaitlist={handleCounselLeaveWaitlist}
-              onDismissInvite={handleCounselDismissInvite}
-            />
+            <View style={{ gap: 14 }}>
+              {counsellingSectionFailed ? (
+                <RetryNotice
+                  label="Couldn't load all of your sessions and waitlist."
+                  onRetry={() => {
+                    if (counsellingSessionsQ.isError) void counsellingSessionsQ.refetch();
+                    if (counsellingWaitlistQ.isError) void counsellingWaitlistQ.refetch();
+                  }}
+                />
+              ) : null}
+              <CounsellingTab
+                counsellors={counsellors}
+                sessions={counsellingSessions}
+                waitlist={counsellingWaitlist}
+                invite={counsellingInvite}
+                defaultCounsellorId={counsellingDefaultId}
+                onOpenRequest={openCounselRequest}
+                onOpenDetail={setCounselDetailSess}
+                onOpenCancel={setCounselCancelSess}
+                onOpenMove={setCounselMoveSess}
+                onOpenPhq={setCounselPhqSess}
+                onOpenWaitlistJoin={setCounselWaitForId}
+                onAcceptTime={handleCounselAcceptTime}
+                onAcceptOffer={handleCounselAcceptOffer}
+                onDeclineOffer={handleCounselDeclineOffer}
+                onLeaveWaitlist={handleCounselLeaveWaitlist}
+                onDismissInvite={handleCounselDismissInvite}
+              />
+            </View>
           )
         ) : null}
       </ScrollView>
@@ -744,7 +803,7 @@ const OverviewTab = ({
   growth,
   feed,
   unreadFeed,
-  lastChangeWhen,
+  lastChange,
   onMessage,
   onRequest,
   onOpenTask,
@@ -762,7 +821,7 @@ const OverviewTab = ({
   growth: GrowthSummary | null;
   feed: FeedItem[];
   unreadFeed: number;
-  lastChangeWhen?: string;
+  lastChange?: MentorHistoryEntry;
   onMessage: () => void;
   onRequest: () => void;
   onOpenTask: (id: string) => void;
@@ -801,7 +860,7 @@ const OverviewTab = ({
     <View style={{ gap: 18 }}>
       <MentorCard mentor={mentor} onMessage={onMessage} onRequest={onRequest} />
 
-      {lastChangeWhen ? (
+      {lastChange ? (
         <Touchable
           accessibilityLabel="Mentor history"
           onPress={onOpenHistory}
@@ -812,7 +871,8 @@ const OverviewTab = ({
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.historyTitle}>
-              Reassigned to Dr. {mentor.last} on {lastChangeWhen}
+              Reassigned to {lastChange.to}
+              {lastChange.when ? ` on ${lastChange.when}` : ''}
             </Text>
             <Text style={styles.historySub}>Tap to see why & your mentor history</Text>
           </View>
@@ -896,11 +956,10 @@ const OverviewTab = ({
                       {
                         color: on ? C.plum.ink : T.muted,
                         fontFamily: on ? FONTS.sansBold : FONTS.sansMedium,
-                        textTransform: 'capitalize',
                       },
                     ]}
                   >
-                    {k}
+                    {k === 'all' ? 'All' : feedLabel(k)}
                   </Text>
                 </Touchable>
               );
@@ -921,7 +980,9 @@ const OverviewTab = ({
               const meta = feedMeta(f.kind);
               const FI = Icon[meta.icon];
               const isNudge = f.kind === 'nudge';
-              const clickable = f.kind === 'mentor';
+              // 'assignment' is what the backend actually logs for a mentor
+              // (re)assignment — 'mentor' is kept for older rows.
+              const clickable = f.kind === 'assignment' || f.kind === 'mentor';
               return (
                 <Card
                   key={f.id}
@@ -994,8 +1055,8 @@ const TasksTab = ({
 }): JSX.Element => (
   <View style={{ gap: 16 }}>
     <Text style={styles.introText}>
-      To-dos your mentor assigned. Open one to post an update or mark it done — your mentor sees it
-      instantly.
+      To-dos your mentor assigned. Open one to post an update or submit it for review — your mentor
+      sees it instantly.
     </Text>
     {open.length > 0 ? (
       <View>
@@ -1009,44 +1070,46 @@ const TasksTab = ({
     ) : null}
     <View>
       <SubHead label={`Completed · ${doneTasks.length}`} />
-      <View style={styles.chipsRow}>
-        {terms.map((tm) => {
-          const on = taskTerm === tm.id;
-          const n =
-            tm.id === 'all' ? doneTasks.length : doneTasks.filter((t) => t.term === tm.id).length;
-          return (
-            <Touchable
-              key={tm.id}
-              accessibilityLabel={tm.label}
-              onPress={() => setTaskTerm(tm.id)}
-              style={[
-                styles.termChip,
-                {
-                  borderColor: on ? C.plum.solid : T.line,
-                  backgroundColor: on ? C.plum.soft : T.surface,
-                },
-              ]}
-            >
-              <Text
+      {terms.length > 2 ? (
+        <View style={styles.chipsRow}>
+          {terms.map((tm) => {
+            const on = taskTerm === tm.id;
+            const n =
+              tm.id === 'all' ? doneTasks.length : doneTasks.filter((t) => t.term === tm.id).length;
+            return (
+              <Touchable
+                key={tm.id}
+                accessibilityLabel={tm.label}
+                onPress={() => setTaskTerm(tm.id)}
                 style={[
-                  styles.termChipText,
+                  styles.termChip,
                   {
-                    color: on ? C.plum.ink : T.muted,
-                    fontFamily: on ? FONTS.sansBold : FONTS.sansMedium,
+                    borderColor: on ? C.plum.solid : T.line,
+                    backgroundColor: on ? C.plum.soft : T.surface,
                   },
                 ]}
               >
-                {tm.label}
-              </Text>
-              {n > 0 ? (
-                <Text style={[styles.termChipCount, { color: on ? C.plum.solid : T.mutedSoft }]}>
-                  {n}
+                <Text
+                  style={[
+                    styles.termChipText,
+                    {
+                      color: on ? C.plum.ink : T.muted,
+                      fontFamily: on ? FONTS.sansBold : FONTS.sansMedium,
+                    },
+                  ]}
+                >
+                  {tm.label}
                 </Text>
-              ) : null}
-            </Touchable>
-          );
-        })}
-      </View>
+                {n > 0 ? (
+                  <Text style={[styles.termChipCount, { color: on ? C.plum.solid : T.mutedSoft }]}>
+                    {n}
+                  </Text>
+                ) : null}
+              </Touchable>
+            );
+          })}
+        </View>
+      ) : null}
       {doneFiltered.length === 0 ? (
         <Card style={styles.emptyCard}>
           <Text style={styles.emptyText}>
@@ -1125,37 +1188,39 @@ const MeetingsTab = ({
 
     <View>
       <SubHead label={`History · ${pastAll.length}`} />
-      <View style={styles.chipsRow}>
-        {terms.map((tm) => {
-          const on = term === tm.id;
-          return (
-            <Touchable
-              key={tm.id}
-              accessibilityLabel={tm.label}
-              onPress={() => setTerm(tm.id)}
-              style={[
-                styles.termChip,
-                {
-                  borderColor: on ? C.plum.solid : T.line,
-                  backgroundColor: on ? C.plum.soft : T.surface,
-                },
-              ]}
-            >
-              <Text
+      {terms.length > 2 ? (
+        <View style={styles.chipsRow}>
+          {terms.map((tm) => {
+            const on = term === tm.id;
+            return (
+              <Touchable
+                key={tm.id}
+                accessibilityLabel={tm.label}
+                onPress={() => setTerm(tm.id)}
                 style={[
-                  styles.termChipText,
+                  styles.termChip,
                   {
-                    color: on ? C.plum.ink : T.muted,
-                    fontFamily: on ? FONTS.sansBold : FONTS.sansMedium,
+                    borderColor: on ? C.plum.solid : T.line,
+                    backgroundColor: on ? C.plum.soft : T.surface,
                   },
                 ]}
               >
-                {tm.label}
-              </Text>
-            </Touchable>
-          );
-        })}
-      </View>
+                <Text
+                  style={[
+                    styles.termChipText,
+                    {
+                      color: on ? C.plum.ink : T.muted,
+                      fontFamily: on ? FONTS.sansBold : FONTS.sansMedium,
+                    },
+                  ]}
+                >
+                  {tm.label}
+                </Text>
+              </Touchable>
+            );
+          })}
+        </View>
+      ) : null}
       <View style={[styles.chipsRow, { marginBottom: 11 }]}>
         {HIST_TYPES.map((ht) => {
           const n =
@@ -1174,9 +1239,6 @@ const MeetingsTab = ({
                 },
               ]}
             >
-              {ht.id === 'parent' ? (
-                <Icon.shield size={10} color={on ? C.plum.solid : T.mutedSoft} />
-              ) : null}
               <Text
                 style={[
                   styles.modeChipText,
@@ -1197,15 +1259,6 @@ const MeetingsTab = ({
           );
         })}
       </View>
-      {mtype === 'parent' ? (
-        <View style={styles.parentNote}>
-          <Icon.shield size={12} color={T.mutedSoft} style={{ marginTop: 1 }} />
-          <Text style={styles.parentNoteText}>
-            Meetings your mentor held with your guardian. You see when they happened and a shared
-            summary — not the full private notes.
-          </Text>
-        </View>
-      ) : null}
       {history.length === 0 ? (
         <Card style={styles.emptyCard}>
           <Text style={styles.emptyText}>
@@ -1435,8 +1488,6 @@ const styles = StyleSheet.create({
   modeChipText: { fontSize: 11.5 },
   emptyCard: { alignItems: 'center', paddingVertical: 24, paddingHorizontal: 16 },
   emptyText: { color: T.mutedSoft, fontSize: 12.5 },
-  parentNote: { flexDirection: 'row', gap: 6, marginBottom: 10 },
-  parentNoteText: { flex: 1, fontSize: 11, color: T.mutedSoft, lineHeight: 16 },
   requestBtn: {
     flexDirection: 'row',
     alignItems: 'center',

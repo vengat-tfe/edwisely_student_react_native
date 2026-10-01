@@ -52,6 +52,7 @@ export const SessionHistory = ({
       !(
         concernLabel(s.concern).toLowerCase().includes(t) ||
         (s.note ?? '').toLowerCase().includes(t) ||
+        (counsellors.find((c) => c.id === s.counsellorId)?.name ?? '').toLowerCase().includes(t) ||
         formatCounsellingDate(s.date).toLowerCase().includes(t)
       )
     ) {

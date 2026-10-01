@@ -158,7 +158,12 @@ export const useMentoringMeetings = () =>
   useQuery({ queryKey: mentoringKeys.meetings(), queryFn: mentoringApi.listMeetings });
 
 export const useMentoringThread = () =>
-  useQuery({ queryKey: mentoringKeys.thread(), queryFn: mentoringApi.getThread });
+  useQuery({
+    queryKey: mentoringKeys.thread(),
+    queryFn: mentoringApi.getThread,
+    // A 404 = no active mentor — MessagesScreen shows its own state for it.
+    meta: { silentKinds: ['notFound'] },
+  });
 
 // Drives the header's Messages badge — real unread-from-mentor count, not the
 // activity feed's unrelated unread-nudge count.

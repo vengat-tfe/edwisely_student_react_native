@@ -91,6 +91,9 @@ export interface MentoringTask {
   resources?: TaskResource[];
   attachments?: TaskAttachment[];
   thread: TaskThreadEntry[];
+  /** The effective deadline (extension included) has passed — the backend
+   * rejects submit / mark-done with a 400, so the sheet offers Close only. */
+  locked?: boolean;
 }
 
 export type MeetingMode = '1:1' | 'group' | 'parent';
@@ -147,6 +150,8 @@ export interface MentoringCalendarEvent {
 
 export type FeedKind =
   | 'mentor'
+  | 'assignment'
+  | 'directive'
   | 'nudge'
   | 'return'
   | 'cancel'
@@ -173,6 +178,8 @@ export interface ChatMessage {
   who: 'you' | 'mentor';
   text: string;
   when: string;
+  /** Raw ISO instant — drives the day dividers between messages. */
+  at?: string;
 }
 
 export type GrowthState = 'thriving' | 'steady' | 'at_risk' | 'unknown';

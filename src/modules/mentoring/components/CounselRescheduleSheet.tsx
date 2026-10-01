@@ -69,6 +69,7 @@ export const CounselRescheduleSheet = ({
           counsellorName={counsellor.name}
           value={slot}
           onChange={setSlot}
+          onExpire={() => setSlot(null)}
         />
         <View>
           <Text style={styles.label}>Add a note (optional)</Text>

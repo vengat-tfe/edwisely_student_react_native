@@ -234,6 +234,7 @@ export const RequestCounsellingSheet = ({
             counsellorName={counsellor.name}
             value={slot}
             onChange={setSlot}
+            onExpire={() => setSlot(null)}
             autoSelect={autoSelect}
           />
         </View>
@@ -272,6 +273,7 @@ export const RequestCounsellingSheet = ({
                 l: 'Check-in',
                 v: skipped || !phqComplete ? 'Skipped for now' : 'Completed · counsellor only',
               },
+              { l: 'Your note', v: note.trim() || '—' },
             ].map((r, i, arr) => (
               <View
                 key={r.l}

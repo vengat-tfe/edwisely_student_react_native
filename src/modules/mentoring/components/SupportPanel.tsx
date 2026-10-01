@@ -13,6 +13,24 @@ const callNumber = (phone: string): void => {
   Linking.openURL(`tel:${phone}`).catch(() => showToast('Could not open the phone dialer'));
 };
 
+/** Detail line with the dialable number (when there is one) picked out in bold
+ * ink, so it stands out from the rest of the description (web SupportPanel
+ * parity). */
+const LineDetail = ({ detail, phone }: { detail: string; phone?: string }): JSX.Element => {
+  if (!phone || !detail.includes(phone)) return <Text style={styles.lineDetail}>{detail}</Text>;
+  const parts = detail.split(phone);
+  return (
+    <Text style={styles.lineDetail}>
+      {parts.map((part, i) => (
+        <Text key={i}>
+          {part}
+          {i < parts.length - 1 ? <Text style={styles.linePhone}>{phone}</Text> : null}
+        </Text>
+      ))}
+    </Text>
+  );
+};
+
 export const SupportPanel = (): JSX.Element => (
   <View style={styles.wrap}>
     <View style={styles.headRow}>
@@ -35,17 +53,17 @@ export const SupportPanel = (): JSX.Element => (
             style={styles.line}
           >
             <Icon.phone size={13} color={ST.info} />
-            <View style={{ minWidth: 0 }}>
+            <View style={styles.lineText}>
               <Text style={styles.lineName}>{s.name}</Text>
-              <Text style={styles.lineDetail}>{s.detail}</Text>
+              <LineDetail detail={s.detail} phone={s.phone} />
             </View>
           </Touchable>
         ) : (
           <View key={i} style={styles.line}>
             <Icon.phone size={13} color={ST.info} />
-            <View style={{ minWidth: 0 }}>
+            <View style={styles.lineText}>
               <Text style={styles.lineName}>{s.name}</Text>
-              <Text style={styles.lineDetail}>{s.detail}</Text>
+              <LineDetail detail={s.detail} phone={s.phone} />
             </View>
           </View>
         ),
@@ -72,7 +90,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headText: { fontSize: 12.5, fontFamily: FONTS.sansBold, color: C.plum.ink },
+  // flex:1 so the heading wraps beside the icon instead of running past the
+  // panel edge — Android clips a non-flex Text in a row rather than wrapping it.
+  headText: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 18,
+    fontFamily: FONTS.sansBold,
+    color: C.plum.ink,
+  },
   body: { fontSize: 11.5, color: T.muted, lineHeight: 18, marginBottom: 9 },
   line: {
     flexDirection: 'row',
@@ -85,6 +111,9 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 10,
   },
-  lineName: { fontSize: 12, fontFamily: FONTS.sansBold, color: T.ink },
-  lineDetail: { fontSize: 11, color: T.muted, marginTop: 1 },
+  // Same reason as headText: take the remaining row width so long details wrap.
+  lineText: { flex: 1, minWidth: 0 },
+  lineName: { fontSize: 12, lineHeight: 17, fontFamily: FONTS.sansBold, color: T.ink },
+  lineDetail: { fontSize: 11, lineHeight: 16, color: T.muted, marginTop: 1 },
+  linePhone: { fontFamily: FONTS.sansBold, color: T.ink },
 });

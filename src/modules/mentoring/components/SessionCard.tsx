@@ -38,7 +38,6 @@ export const SessionCard = ({
   const isActive = requested || proposed || session.status === 'confirmed';
   const um = urgencyMeta(session.urgency);
   const when = formatCounsellingDate(session.date);
-  const surname = counsellor.name.split(' ').slice(-1)[0];
 
   return (
     <Card
@@ -91,7 +90,7 @@ export const SessionCard = ({
             </View>
             <View style={styles.metaItem}>
               <Icon.user size={11} color={T.mutedSoft} />
-              <Text style={styles.metaText}>{surname}</Text>
+              <Text style={styles.metaText}>{counsellor.name}</Text>
             </View>
           </View>
           <View style={styles.chipsRow}>
@@ -152,6 +151,14 @@ export const SessionCard = ({
               </Chip>
             ) : null}
           </View>
+          {/* `note` is the student's own intake note (not the counsellor's) —
+              shown as theirs on every non-completed session (web parity). */}
+          {session.note && !completed ? (
+            <Text style={styles.youWrote}>
+              <Text style={styles.youWroteLabel}>You wrote: </Text>
+              {session.note}
+            </Text>
+          ) : null}
           {cancelled && session.cancelReason ? (
             <View style={styles.reasonBox}>
               <Text style={styles.reasonText}>
@@ -175,9 +182,6 @@ export const SessionCard = ({
             </Text>
             .
           </Text>
-          {session.note ? (
-            <Text style={styles.proposedNote}>&quot;{session.note}&quot;</Text>
-          ) : null}
           <View style={styles.rowGap7}>
             <Touchable
               accessibilityLabel="That works"
@@ -249,6 +253,8 @@ const styles = StyleSheet.create({
   metaItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   metaText: { fontSize: 11.5, color: T.muted },
   chipsRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 7, flexWrap: 'wrap' },
+  youWrote: { fontSize: 12, lineHeight: 18, color: T.muted, marginTop: 6 },
+  youWroteLabel: { fontFamily: FONTS.sansSemibold, color: T.ink },
   reasonBox: {
     marginTop: 8,
     backgroundColor: ST.dangerSoft,
@@ -272,13 +278,6 @@ const styles = StyleSheet.create({
   },
   proposedText: { fontSize: 12, color: T.muted, lineHeight: 18 },
   proposedBold: { color: T.ink, fontFamily: FONTS.sansBold },
-  proposedNote: {
-    fontSize: 11.5,
-    color: T.muted,
-    marginTop: 5,
-    lineHeight: 17,
-    fontStyle: 'italic',
-  },
   rowGap7: { flexDirection: 'row', gap: 7, marginTop: 10 },
   smallBtn: {
     height: 32,
