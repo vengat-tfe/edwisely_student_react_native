@@ -25,7 +25,8 @@ export interface SubIntent {
   /** Required for every scope EXCEPT 'ticket' (judge0 has a fixed namespace). */
   featureId?: number;
   scope: SubScope;
-  activityId?: number; // required for scope 'activity' | 'student'
+  /** Required for scope 'activity' | 'student' | 'group'. A string for UUID-keyed activities (feedback). */
+  activityId?: number | string;
   studentId?: number; // required for scope 'student'
   ticketId?: string; // required for scope 'ticket'
 }

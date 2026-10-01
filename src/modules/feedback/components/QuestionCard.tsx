@@ -264,8 +264,8 @@ const TextField = ({
   if (readOnly) {
     return (
       <View style={styles.readText}>
-        {str ? (
-          <Text style={styles.readTextValue}>{str}</Text>
+        {str.trim() ? (
+          <Text style={styles.readTextValue}>{str.trim()}</Text>
         ) : (
           <Text style={styles.notAnswered}>Not answered</Text>
         )}

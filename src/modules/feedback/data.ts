@@ -216,7 +216,7 @@ export const buildAnswerPayload = (
         out.push({ feedback_question_id: id, option_ids: d.option_ids });
     } else if (q.type === 'text' || q.type === 'short') {
       if (d.text != null && d.text.trim() !== '')
-        out.push({ feedback_question_id: id, text: d.text });
+        out.push({ feedback_question_id: id, text: d.text.trim() });
     } else if (d.value != null) {
       out.push({ feedback_question_id: id, value: d.value });
     }

@@ -18,6 +18,7 @@ import { FeedbackCard } from '../components/FeedbackCard';
 import { Banner, Bar, ErrorStrip, PageHeader, pctOf, SectionLabel } from '../components/ui';
 import { sortedSubjects, subjectStatus, termLabel, unavailableMessage } from '../data';
 import { useSemesterHub } from '../hooks/useFeedback';
+import { useCoalesced, useFeedbackCampaignEvents } from '../hooks/useFeedbackRealtime';
 import { Icon } from '../Icons';
 import { FONTS, PRIMARY, T } from '../theme';
 import type { FeedbackStackParamList, SemesterHubData, SubjectToAnswer } from '../types';
@@ -41,6 +42,12 @@ export const FeedbackSemHubScreen = (): JSX.Element => {
   const hubQ = useSemesterHub(feedbackId);
   const hub = hubQ.data;
   const [refreshing, setRefreshing] = useState(false);
+
+  // Live: closed / audience changed while on the hub → silent refetch (coalesced).
+  const refreshSoon = useCoalesced(() => {
+    void hubQ.refetch();
+  });
+  useFeedbackCampaignEvents(feedbackId, refreshSoon);
 
   const onRefresh = (): void => {
     setRefreshing(true);

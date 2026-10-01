@@ -13,6 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -33,7 +34,12 @@ import {
   termLabel,
   type ListFilter,
 } from '../data';
-import { useFeedbackList } from '../hooks/useFeedback';
+import { feedbackKeys, useFeedbackList } from '../hooks/useFeedback';
+import {
+  useCoalesced,
+  useFeedbackCampaignEvents,
+  useFeedbackReopened,
+} from '../hooks/useFeedbackRealtime';
 import { Icon } from '../Icons';
 import { ACCENT, FONTS, PRIMARY, T } from '../theme';
 import type { FeedbackListItem, FeedbackStackParamList, FeedbackStatusCounts } from '../types';
@@ -146,6 +152,7 @@ export const FeedbackListScreen = (): JSX.Element => {
     return () => clearTimeout(t);
   }, [queryInput]);
 
+  const qc = useQueryClient();
   const list = useFeedbackList(search);
   const { refetch, fetchNextPage, hasNextPage, isFetchingNextPage } = list;
 
@@ -163,6 +170,25 @@ export const FeedbackListScreen = (): JSX.Element => {
 
   const pages = useMemo(() => list.data?.pages ?? [], [list.data]);
   const items = useMemo(() => pages.flatMap((p) => p?.items ?? []), [pages]);
+
+  // ── realtime: live list without pull-to-refresh ──
+  // Only campaign-level events (closed / audience changed) on the semester campaign — never
+  // a classmate's submit — coalesced so a burst costs one request (same as the web).
+  const refreshListSoon = useCoalesced(() => {
+    void qc.invalidateQueries({ queryKey: feedbackKeys.lists });
+  });
+  const semesterFeedbackId = items.find((i) => i.type === 'subject')?.feedback_id ?? null;
+  useFeedbackCampaignEvents(semesterFeedbackId, refreshListSoon);
+  // A faculty reopen arrives on the personal inbox: re-sync the list, plus any open hub /
+  // form of that campaign (the form screen never reseeds mid-edit, so drafts are safe).
+  useFeedbackReopened((p) => {
+    refreshListSoon();
+    if (!p.feedback_id) return;
+    void qc.invalidateQueries({ queryKey: feedbackKeys.hub(p.feedback_id) });
+    void qc.invalidateQueries({
+      queryKey: feedbackKeys.form(p.feedback_id, p.college_subject_mapping_id ?? null),
+    });
+  });
   const last = pages[pages.length - 1];
   const counts: Record<ListFilter, number> = {
     all: last?.total ?? 0,

@@ -49,6 +49,7 @@ import {
   unavailableMessage,
 } from '../data';
 import { useFeedbackForm, useFeedbackMutations, useSemesterHub } from '../hooks/useFeedback';
+import { useCoalesced, useFeedbackCampaignEvents } from '../hooks/useFeedbackRealtime';
 import { Icon } from '../Icons';
 import { FeedbackValidationError } from '../services/feedbackApi';
 import { FONTS, PRIMARY, ST, T } from '../theme';
@@ -192,6 +193,25 @@ export const FeedbackResponseScreen = (): JSX.Element => {
       flush();
     };
   }, [flush]);
+
+  // ── realtime: campaign closed / deleted / audience changed ──
+  // Silent re-check; the seed effect never reseeds while editing, so drafts are untouched.
+  // The server decides: a refusal (closed, trashed, no longer assigned) leaves the screen.
+  const recheckForm = useCallback((): void => {
+    void formQ.refetch().then((res) => {
+      if (res.isError) {
+        showAlert(unavailableMessage(res.error), () => navigation.goBack());
+        return;
+      }
+      if (viewRef.current === 'form' && res.data && !res.data.is_editable) {
+        showAlert('This feedback is no longer open for responses.');
+        setView('review');
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formQ.refetch, navigation]);
+  const recheckSoon = useCoalesced(recheckForm);
+  useFeedbackCampaignEvents(feedbackId, recheckSoon);
 
   // ── editing ──
   const setAnswer = (id: string, d: AnswerDraft): void => {
