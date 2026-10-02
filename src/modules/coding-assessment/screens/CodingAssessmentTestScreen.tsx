@@ -1936,6 +1936,12 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       candidateId={String(session.numericTestId)}
       config={{
         disableKiosk: !test.proctoringConfig?.lockTab,
+        // OPEN BOOK only → start NO detection monitors (no AI-app/network/accessibility/voice/
+        // call-DND/Bluetooth-system/process/integrity/clipboard watching, and none of their native
+        // permission prompts: iOS Bluetooth, DND, phone-state). NOTE: this keys off the `open_book`
+        // MODE, NOT `!lockTab` like disableKiosk — a standard test can be unlocked yet still
+        // monitored, so it must keep its monitors. Screenshot-block applies regardless.
+        disableMonitoring: (test.proctoringConfig?.mode ?? '').toLowerCase() === 'open_book',
         onLockdownLost,
         onLockdownRestored,
       }}

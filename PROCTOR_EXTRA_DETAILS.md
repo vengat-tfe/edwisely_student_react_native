@@ -40,6 +40,10 @@ EMULATOR_DETECTED             APP_INTEGRITY_COMPROMISED     VOIP_CALL_DETECTED
 KIOSK_DISABLED
 ```
 
+> **`HOTSPOT_SHARING_DETECTED` is currently suppressed in the app** and will not be sent — the
+> detection is still in the library but is no longer dispatched (`SUPPRESSED_VIOLATIONS`, see
+> EXAM_GUARD.md). The token is listed so it's recognised if the suppression is ever lifted.
+
 34 values — the exam-guard SDK's `ViolationType` names, sent verbatim. The first 11 of these go
 out with a dedicated code (`tabHidden`/`tab_switch`, `navigationAttempted`,
 `screenCaptureAttempted`, `multiMonitorDetected`, `networkDisconnected`); the remaining 23 are the

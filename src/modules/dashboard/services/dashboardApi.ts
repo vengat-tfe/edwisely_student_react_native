@@ -917,10 +917,20 @@ export const dashboardApi = {
   },
   getLive: async (): Promise<LiveActivity | null> => {
     // The live_activity response already carries `display_name` → no getFeaturesList call needed.
+    // Uses the default `full` view (not `preview`) so it shares the ONE combined
+    // getDashboardSectionV2 call with the other sections — `view` only changes insights_actions
+    // (preview=5 / full=50), so live_activity's payload is identical either way (handoff doc).
     const raw = await safe(
-      dashboardRemote.getSection<RawLiveActivity | null>('live_activity', 'preview'),
+      dashboardRemote.getSection<RawLiveActivity | null>('live_activity'),
       null,
     );
     return mapLive(raw);
   },
+  // wellness_checkin: the backend DOES serve this section, but it's kept in HIDDEN_SECTIONS
+  // (not rendered) for now. We still fetch it so it rides the combined getDashboardSectionV2
+  // call whenever it's in the user_layout — the payload is cached and ready the day it's
+  // un-hidden (then only a render change is needed, no API change). No view-model yet (nothing
+  // consumes it), so the raw object is passed through as-is.
+  getWellness: async (): Promise<Record<string, unknown> | null> =>
+    safe(dashboardRemote.getSection<Record<string, unknown> | null>('wellness_checkin'), null),
 };

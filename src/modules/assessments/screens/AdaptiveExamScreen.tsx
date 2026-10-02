@@ -527,6 +527,11 @@ export const AdaptiveExamScreen = (): JSX.Element => {
         isExamEnding,
         // OPEN BOOK → no kiosk/screen-pinning (screenshot-block still applies).
         disableKiosk: !(proctoring?.tabMonitored ?? true),
+        // Unmonitored (open-book / relaxed) → start NO detection monitors (no AI-app/network/
+        // accessibility/voice/call-DND/Bluetooth-system/process/integrity/clipboard watching and
+        // none of their native permission prompts). Same "relaxed" signal as the kiosk; screenshot-
+        // block still applies.
+        disableMonitoring: !(proctoring?.tabMonitored ?? true),
       }}
     >
       <GuidedAccessExamMarker />

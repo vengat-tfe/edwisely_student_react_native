@@ -12,6 +12,8 @@ import { ApiError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
 import { showAlert } from '@core/utils';
 
+import { ImageViewer } from '@modules/assessments';
+
 import { QuestionBody } from '../components';
 import { FileViewer } from '../FileViewer';
 import { useSubjectiveResults } from '../hooks/useSubjective';
@@ -88,6 +90,9 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
   // Uploaded answer file open in the in-app viewer (null = closed) — replaces opening
   // the raw URL in the browser (which rendered as plain text).
   const [viewUrl, setViewUrl] = useState<string | null>(null);
+  // Inline question image open in the full-screen preview (SUB issue 28). The setter is passed
+  // straight to QuestionBody (stable identity → the memoised RichText isn't re-rendered).
+  const [imageViewer, setImageViewer] = useState<string | null>(null);
 
   // 204 = no results to show → alert, and on OK go back to the list page.
   const noResults = isError && error instanceof ApiError && error.status === 204;
@@ -183,7 +188,7 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
 
           <View style={s.card}>
             <Text style={s.label}>QUESTION</Text>
-            <QuestionBody html={q.question} textStyle={s.qText} />
+            <QuestionBody html={q.question} textStyle={s.qText} onImagePress={setImageViewer} />
           </View>
 
           <View style={s.card}>
@@ -292,6 +297,9 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
           )}
         </View>
         <FileViewer uri={viewUrl} onClose={() => setViewUrl(null)} />
+        {imageViewer ? (
+          <ImageViewer uri={imageViewer} onClose={() => setImageViewer(null)} />
+        ) : null}
       </View>
     );
   }
@@ -408,8 +416,10 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
           );
         })}
 
-        {/* Test integrity / proctoring log — BELOW "By question" (per design) so a long log
-            never pushes the score grid off-screen. */}
+        {/* Proctoring log — shown only for MONITORED tests. Open-book attempts record no proctor
+            events (proctoring is fully off — see disableMonitoring), so `proctorActions` is empty
+            there and this stays hidden; a monitored test with events still shows it (SUB issue 19:
+            remove the log for OPEN-BOOK only, keep it for monitored). */}
         {result.proctorActions.length > 0 ? (
           <View style={s.card}>
             <View style={s.row1}>

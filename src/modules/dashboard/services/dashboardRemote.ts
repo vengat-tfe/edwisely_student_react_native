@@ -5,6 +5,7 @@
 // these return the raw `data` so we can confirm shapes against the live app.
 import { apiFor } from '@core/api';
 import { env } from '@core/config/env';
+import { logger } from '@core/utils';
 
 // From the "Student Dashboard V2" Postman collection. The env stage (test/prod) is the single
 // source in environments.ts (env.environment.appEnvironment).
@@ -42,6 +43,85 @@ export interface DashboardLayout {
 export type DeviceType = 'web' | 'mobile';
 export type SectionView = 'full' | 'preview';
 
+// ── getDashboardSectionV2 coalescer ────────────────────────────────────────────────────
+// Every section query is still its OWN React Query (its own key + invalidation), but the
+// actual network is batched: getSection(...) calls that happen in the same microtask are
+// merged into ONE `getDashboardSectionV2?section=a,b,c&view=...` request per `view`. This
+// cuts the dashboard's first load from ~12 calls to a handful without touching any hook or
+// the per-section invalidations elsewhere. See migration_of_dashbaord_apis.md.
+//
+// Each section's payload under `data.<section_key>` is byte-for-byte what V1 returned, so the
+// existing mappers are reused unchanged. On a whole-request failure every waiter rejects, so
+// each caller's `safe()` wrapper falls back to its empty value — same as a failed V1 call. On
+// a PARTIAL failure the server returns the failed section's empty value (and lists it in
+// `failed_sections`), so that section simply renders its empty state (no throw).
+//
+// `my_courses` is intentionally EXCLUDED from batching: it's the heaviest section, so it rides
+// its own parallel single-section V2 call and never delays the combined paint.
+const NO_BATCH = new Set<string>(['my_courses']);
+
+interface SectionsV2Response {
+  [key: string]: unknown;
+  failed_sections?: string[];
+}
+
+// One combined request. A single-section call behaves like V1 (per the handoff doc).
+const getSectionsV2 = async (sections: string[], view: SectionView): Promise<SectionsV2Response> =>
+  (
+    await dash.get<Envelope<SectionsV2Response>>(
+      `/getDashboardSectionV2?tab=student_home&section=${sections.join(',')}&view=${view}`,
+    )
+  ).data;
+
+type Waiter = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
+interface PendingBatch {
+  sections: Set<string>;
+  waiters: Map<string, Waiter[]>;
+}
+// Keyed by `view` so sections needing a different view don't share a request. Today every
+// Home section uses `full`, so there's one group; kept per-view for correctness if a section
+// ever needs `preview` (the only view that changes a payload — insights_actions).
+const pendingByView = new Map<SectionView, PendingBatch>();
+let flushScheduled = false;
+
+const flushBatches = (): void => {
+  flushScheduled = false;
+  const batches = [...pendingByView.entries()];
+  pendingByView.clear();
+  for (const [view, pending] of batches) {
+    const sections = [...pending.sections];
+    void getSectionsV2(sections, view)
+      .then((data) => {
+        if (__DEV__ && Array.isArray(data.failed_sections) && data.failed_sections.length)
+          logger.info('[dashboard] getDashboardSectionV2 failed_sections', data.failed_sections);
+        // Resolve each waiter with its section's payload — exactly as V1 returned data[section]
+        // (a failed section arrives as its empty value, so it maps to an empty state).
+        for (const section of sections)
+          pending.waiters.get(section)?.forEach((w) => w.resolve(data[section]));
+      })
+      .catch((err) => {
+        for (const section of sections) pending.waiters.get(section)?.forEach((w) => w.reject(err));
+      });
+  }
+};
+
+const enqueueSection = <T>(section: string, view: SectionView): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    let pending = pendingByView.get(view);
+    if (!pending) {
+      pending = { sections: new Set(), waiters: new Map() };
+      pendingByView.set(view, pending);
+    }
+    pending.sections.add(section);
+    const list = pending.waiters.get(section) ?? [];
+    list.push({ resolve: resolve as (v: unknown) => void, reject });
+    pending.waiters.set(section, list);
+    if (!flushScheduled) {
+      flushScheduled = true;
+      queueMicrotask(flushBatches);
+    }
+  });
+
 export const dashboardRemote = {
   getFeatures: async (): Promise<Feature[]> =>
     (await dash.get<Envelope<Feature[]>>('/getFeaturesList')).data,
@@ -53,13 +133,15 @@ export const dashboardRemote = {
       )
     ).data,
 
-  // Returns the section's payload (the `data[section]` object/array). Typed loosely
-  // until each section's fields are mapped to a view-model.
+  // Returns the section's payload (the `data[section]` object/array). Backed by the
+  // getDashboardSectionV2 coalescer above: same-tick calls merge into one request per view.
+  // `my_courses` skips the batch and fires its own single-section V2 call in parallel.
   getSection: async <T>(section: string, view: SectionView = 'full'): Promise<T> => {
-    const env = await dash.get<Envelope<Record<string, T>>>(
-      `/getDashboardSectionData?tab=student_home&section=${section}&view=${view}`,
-    );
-    return env.data[section] as T;
+    if (NO_BATCH.has(section)) {
+      const data = await getSectionsV2([section], view);
+      return data[section] as T;
+    }
+    return enqueueSection<T>(section, view);
   },
 
   // Mini activity wall for the home. (Postman 403s on this route — the gateway uses the

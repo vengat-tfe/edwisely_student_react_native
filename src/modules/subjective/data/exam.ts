@@ -102,7 +102,9 @@ type BaseQuestion = Omit<Question, 'score'>;
  *  advertise the SAME formats/limits. */
 export const PERQ_MAX_FILES = 3;
 export const PERQ_MAX_SIZE_MB = 10;
-export const PERQ_FORMATS = ['PDF', 'DOCX', 'PNG', 'JPG', 'JPEG'];
+// DOCX intentionally excluded — the backend rejects it at submission (see mapApiToExam note),
+// so it must not be advertised in the instructions or offered/accepted by the per-question picker.
+export const PERQ_FORMATS = ['PDF', 'PNG', 'JPG', 'JPEG'];
 
 const BASE: BaseQuestion[] = [
   {
@@ -221,12 +223,12 @@ export const buildExam = (count: 5 | 20): Exam => {
   const sections =
     count === 5
       ? [
-          { n: 'Part A · Short answer', range: 'Q1–2' },
-          { n: 'Part B · Long answer', range: 'Q3–5' },
+          { n: 'Part A · Short answer', range: 'Q1–2', instructions: '' },
+          { n: 'Part B · Long answer', range: 'Q3–5', instructions: '' },
         ]
       : [
-          { n: 'Part A · Process & sync', range: 'Q1–8' },
-          { n: 'Part B · Memory & I/O', range: 'Q9–20' },
+          { n: 'Part A · Process & sync', range: 'Q1–8', instructions: '' },
+          { n: 'Part B · Memory & I/O', range: 'Q9–20', instructions: '' },
         ];
   const grade = pct >= 80 ? 'A' : pct >= 70 ? 'A−' : pct >= 60 ? 'B+' : 'B';
   return {
@@ -246,6 +248,7 @@ export const buildExam = (count: 5 | 20): Exam => {
     openBook: false,
     monitored: true,
     resume: false,
+    savedAnswerSheet: null,
     remainingSec: (count === 5 ? 90 : 150) * 60,
     proctorEventIds: {},
     upload: { maxFiles: 3, maxSizeMB: 10, formats: ['PDF', 'DOCX', 'PNG', 'JPG'] },
@@ -310,6 +313,11 @@ export const parseQuestion = (html: string): { text: string; images: string[] } 
   return { text, images };
 };
 
+/** A part's instructions: the API text when it has any (HTML tags stripped — the faculty editor
+ *  may send markup). Empty / whitespace-only → '' and the UI renders nothing for that part —
+ *  there is NO static fallback; only what the API sends is shown. */
+export const partInstructionsOf = (raw?: string | null): string => parseQuestion(raw ?? '').text;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // API → Exam adapter.
 //
@@ -348,8 +356,14 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   // Order questions by their section's position (stable within a section, so the
   // API's intra-section order is preserved). Sections not listed sort last.
   const secPos = new Map<number, number>();
+  // Each part's instructions by section id — shared by the Sections card AND every question of
+  // that part (sections[].instructions; '' when empty → nothing shown).
+  const secInstr = new Map<number, string>();
   apiSecs.forEach((s, i) => {
-    if (s.id != null) secPos.set(s.id, i);
+    if (s.id != null) {
+      secPos.set(s.id, i);
+      secInstr.set(s.id, partInstructionsOf(s.instructions));
+    }
   });
   const ordered = apiQs
     .map((q, i) => ({ q, i }))
@@ -371,6 +385,7 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
       part: aq.section_name ?? tmpl.part,
       savedAnswer: aq.answer ?? undefined,
       savedFileUrls: toUrlList(aq.answer_url),
+      partInstructions: (aq.section_id != null ? secInstr.get(aq.section_id) : undefined) ?? '',
     };
   });
 
@@ -385,7 +400,7 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
           const first = nums[0];
           const last = nums[nums.length - 1];
           const range = first == null ? '' : first === last ? `Q${first}` : `Q${first}–${last}`;
-          return { n: s.name ?? '', range };
+          return { n: s.name ?? '', range, instructions: partInstructionsOf(s.instructions) };
         })
       : base.sections;
 
@@ -424,8 +439,23 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   // Resume when the backend marks the attempt in-progress (resume_test) OR a
   // question already has a saved answer/file. Honoring resume_test keeps the
   // "Resume" label consistent with the activity wall, which uses the same flag.
+  // one_go: the combined sheet already uploaded (new getSubjectiveTest fields). null for
+  // per_question or when nothing is uploaded. The name falls back to the URL's file name.
+  const sheetUrl = (data.answer_sheet_url ?? '').trim();
+  const savedAnswerSheet: Exam['savedAnswerSheet'] =
+    mode === 'bulk' && sheetUrl
+      ? {
+          url: sheetUrl,
+          name:
+            (data.answer_sheet_name ?? '').trim() ||
+            (sheetUrl.split('?')[0] ?? '').split('/').pop() ||
+            'Answer sheet',
+          submittedAt: (data.answer_sheet_submitted_at ?? '').trim(),
+        }
+      : null;
   const resume =
     data.resume_test === 1 ||
+    savedAnswerSheet != null ||
     questions.some((q) => Boolean(q.savedAnswer?.trim()) || (q.savedFileUrls?.length ?? 0) > 0);
 
   // Upload rules from the faculty config. formats MUST mirror what the backend
@@ -448,7 +478,9 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
       ? `Accepted formats: ${upload.formats.join(', ')}. ${
           upload.maxFiles === 1 ? '1 file' : `Up to ${upload.maxFiles} files`
         }, max ${upload.maxSizeMB} MB each.`
-      : `Accepted formats: ${PERQ_FORMATS.join(', ')}. Up to ${PERQ_MAX_FILES} files, max ${PERQ_MAX_SIZE_MB} MB each.`;
+      : // Same wording as the web instructions (point 3). The attach box still lists the exact
+        // extensions (PERQ_FORMATS) the picker validates against.
+        `Accepted formats: PDF and all image types. Up to ${PERQ_MAX_FILES} files, max ${PERQ_MAX_SIZE_MB} MB each.`;
   // The mode line reflects the faculty-configured submission_mode (not a generic
   // "you may do either"), so students know exactly how they'll answer.
   const modeLine =
@@ -488,6 +520,7 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
     openBook,
     monitored,
     resume,
+    savedAnswerSheet,
     remainingSec,
     upload,
     proctorEventIds,

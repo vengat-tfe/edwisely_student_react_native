@@ -998,6 +998,11 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         isExamEnding,
         // OPEN BOOK → no kiosk/screen-pinning at all (screenshot-block still applies).
         disableKiosk: !(details?.proctoring.tabMonitored ?? true),
+        // Unmonitored (open-book / relaxed) → start NO detection monitors: no AI-app/network/
+        // accessibility/voice/call-DND/Bluetooth-system/process/integrity/clipboard watching, and
+        // none of their native permission prompts (iOS Bluetooth, DND, phone-state). Mirrors the
+        // same "relaxed" signal used for the kiosk; screenshot-block still applies.
+        disableMonitoring: !(details?.proctoring.tabMonitored ?? true),
       }}
     >
       <GuidedAccessExamMarker />
