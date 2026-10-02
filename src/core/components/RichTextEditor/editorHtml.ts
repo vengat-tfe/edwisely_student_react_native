@@ -370,6 +370,12 @@ export function buildEditorHtml(opts: BuildEditorHtmlOptions): string {
       var opts={
         attribution: !RN.licenseKey,
         toolbarButtons:[], toolbarInline:false, charCounterCount:false,
+        /* Froala's Quick Insert plugin (in the pkgd bundle, ON by default) draws a floating
+           button beside the caret on every empty line, offering image / video / table /
+           lists. Our custom toolbar is the editor's only UI — and Quick Insert ignores
+           hiddenTools, so it re-exposed tools a consumer deliberately hid (e.g. image +
+           video in Projects). Off. */
+        quickInsertEnabled:false,
         placeholderText: RN.placeholder, imageDefaultWidth:0, imagePaste:true,
         /* We render our own small preview + × remove; Froala's resize handles and
            edit popup would be clipped by the short editor, so turn them off. */

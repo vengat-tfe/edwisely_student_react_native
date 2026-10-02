@@ -14,6 +14,10 @@ import { tokenStorage } from '@core/storage';
 
 import type {
   RawFaculties,
+  RawKeptAttachment,
+  RawMultipartInit,
+  RawMultipartUploadedFile,
+  RawSubmitResult,
   RawInvitations,
   RawMentorPool,
   RawNomination,
@@ -189,7 +193,7 @@ const MIME_BY_EXT: Record<string, string> = {
   ts: 'text/plain', // "video/mp2t" is the registered type for .ts — wrong for TypeScript
   ipynb: 'application/x-ipynb+json',
 };
-const guessMime = (name: string): string =>
+export const guessMime = (name: string): string =>
   MIME_BY_EXT[(name.split('.').pop() || '').toLowerCase()] ?? 'application/octet-stream';
 
 export const projectsApi = {
@@ -246,8 +250,42 @@ export const projectsApi = {
     return res?.data ?? [];
   },
 
+  // ── multipart checkpoint submission (MULTIPART_UPLOAD_FRONTEND_HANDOFF) ──
+  // JSON-only calls; the file bytes go device → S3 directly (see services/multipartUpload.ts).
+  // These return `status` as a STRING ("200" | "400" | "500") over HTTP 200, which the shared
+  // client does NOT treat as an error (it only throws on a numeric in-body status) — callers
+  // must check it (multipartUpload.ts → ensureOk).
+
+  /** Step 1 — start one S3 multipart upload per new file; returns presigned part URLs. */
+  initiateMultipart: (body: {
+    academic_project_id: number;
+    checkpoint_id: number;
+    files_meta: { file_name: string; file_size: number; content_type: string }[];
+  }): Promise<Envelope<RawMultipartInit>> =>
+    api.post(`${BASE}/submit_checkpoint_multipart_initiate`, body),
+
+  /** Step 3 — finalise the uploads (ETags) and write the submission row. */
+  completeMultipart: (body: {
+    academic_project_id: number;
+    checkpoint_id: number;
+    title: string | null;
+    abstract: string;
+    kept_attachments: RawKeptAttachment[];
+    uploaded_files: RawMultipartUploadedFile[];
+  }): Promise<Envelope<RawSubmitResult>> =>
+    api.post(`${BASE}/submit_checkpoint_multipart_complete`, body),
+
+  /** Cleanup after a failure past initiate, so orphaned S3 parts aren't billed. */
+  abortMultipart: (
+    uploadedFiles: { key: string; upload_id: string }[],
+  ): Promise<Envelope<unknown>> =>
+    api.post(`${BASE}/submit_checkpoint_multipart_abort`, { uploaded_files: uploadedFiles }),
+
   // ── mutations ──
-  /** Submit a checkpoint. title is auto-derived; the written response → abstract. */
+  /** @deprecated Legacy single-shot upload — the whole file streamed through the backend and
+   *  failed in production (ClientDisconnected on slow networks / body limits). Replaced by
+   *  submitCheckpointMultipart (services/multipartUpload.ts); kept only as a fallback.
+   *  Submit a checkpoint. title is auto-derived; the written response → abstract. */
   submitCheckpoint: async (input: {
     projectId: number | string;
     checkpointId: number | string;
