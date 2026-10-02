@@ -144,10 +144,23 @@ var SEVERITY_MAP = {
 
 // src/utils/ViolationEventBus.ts
 var _listenerCount = 0;
+var SUPPRESSED_VIOLATIONS = /* @__PURE__ */ new Set([
+  // Mobile hotspot. A shared connection is weak, circumstantial evidence (a smartwatch or a
+  // sibling's phone looks identical to a laptop being fed answers), it gates nothing, and the
+  // poll re-raises it every 3s for as long as it's on — so one student who left hotspot enabled
+  // generates a MEDIUM warning every few seconds for the whole exam. Not worth the noise.
+  // (It also never actually fired: WifiManager.isWifiApEnabled is hidden-API blocked for
+  // targetSdk 28+ and this app is minSdk 29 / targetSdk 36, while iOS hardcodes false. This
+  // entry is therefore also a guard rail — if that native method is ever "fixed", it still
+  // won't start spamming every student's log.)
+  "HOTSPOT_SHARING_DETECTED"
+]);
 var ViolationEventBus = class {
   constructor() {
     this.listeners = /* @__PURE__ */ new Map();
     this.violationLog = [];
+    /** Types already logged as suppressed, so the trace prints ONCE per type, not per poll. */
+    this.suppressedSeen = /* @__PURE__ */ new Set();
   }
   /**
    * Subscribe to all violation events. Returns an unsubscribe function.
@@ -159,6 +172,9 @@ var ViolationEventBus = class {
   }
   /**
    * Emit a new violation — called by guards when they detect something.
+   *
+   * A SUPPRESSED_VIOLATIONS type returns here without being logged or dispatched. The object is
+   * still built and returned so the signature is unchanged for any caller that uses it.
    */
   emit(type, description, metadata, overrideSeverity) {
     var _a;
@@ -170,6 +186,13 @@ var ViolationEventBus = class {
       description,
       metadata
     };
+    if (SUPPRESSED_VIOLATIONS.has(type)) {
+      if (!this.suppressedSeen.has(type)) {
+        this.suppressedSeen.add(type);
+        console.warn(`[ExamGuard] ${type} detected but SUPPRESSED (not reported): ${description}`);
+      }
+      return violation;
+    }
     this.violationLog.push(violation);
     this.listeners.forEach((listener) => {
       try {
@@ -185,6 +208,7 @@ var ViolationEventBus = class {
   }
   clearLog() {
     this.violationLog = [];
+    this.suppressedSeen.clear();
   }
   get criticalCount() {
     return this.violationLog.filter((v) => v.severity === "critical").length;

@@ -349,3 +349,25 @@ manual bit is `NSFaceIDUsageDescription` in `app.config.ts`.
   declaration. Guided Access via instructions is Apple-acceptable.
 - Keep this library in sync with its **reference copy** (`SafeExamGuard/TestingSafeExamCAV/library/…`)
   and, long-term, the canonical repo — so the vendored copies don't diverge.
+
+### ⚠️ Local deviations to PRESERVE on the next upstream sync
+
+A wholesale folder copy silently reverts these. Additions are easy to spot in a merge; the
+**suppression list is a deletion of behaviour**, so nothing fails to tell you it came back.
+
+- Our student-app additions: `KioskGuard` re-assert / `disableKiosk` / `onLockdownLost*` /
+  `isExamEnding`, `requestExamAdmin`, `KIOSK_DISABLED` (preserved through the July 2026 sync).
+- **`SUPPRESSED_VIOLATIONS` in `src/utils/ViolationEventBus.ts`** — violations still DETECTED by
+  their guard but deliberately not dispatched: no `violationLog` entry, no listener call, so they
+  reach no screen, no banner, no proctoring log and no report total. Suppressed at the bus
+  because that's the one chokepoint all four exam flows read from (objective/adaptive/subjective
+  via `config.onViolation`, coding via the `violations` array), and because it keeps that array
+  clean — the coding screen only reacts to its LAST element, so a detection repeating every few
+  seconds can mask a real violation arriving in the same batch.
+  Currently suppressed: **`HOTSPOT_SHARING_DETECTED`** (weak circumstantial evidence, gates
+  nothing, and the 3s poll re-raises it for as long as hotspot is on — one student who left it
+  enabled would otherwise generate a MEDIUM warning every few seconds for the whole exam).
+  To re-enable a detection, remove its entry — the detection code itself was never touched.
+  Remember: editing the library `src/` means rebuilding `dist/index.js` (`npm run build` inside
+  the library). This change needs no `.d.ts` edit and no native rebuild, since nothing new is
+  exported and no native code changed.
