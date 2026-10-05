@@ -32,6 +32,7 @@ export const useRealtimeSubscription = <P = unknown>(
       const unsubscribe = realtime.subscribe<P>(intent, {
         onEvent: (e) => hRef.current.onEvent(e),
         onGap: () => hRef.current.onGap?.(),
+        onSubscribed: () => hRef.current.onSubscribed?.(),
         onError: (err) => hRef.current.onError?.(err),
       });
       return unsubscribe;

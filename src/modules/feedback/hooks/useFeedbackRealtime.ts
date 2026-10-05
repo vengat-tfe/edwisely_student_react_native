@@ -48,7 +48,7 @@ export const useCoalesced = (fn: () => void, delayMs = 2000): (() => void) => {
 /**
  * Subscribe (while the screen is focused) to one campaign's room and call `onChange` when
  * it closes / is deleted / its audience changes. `feedbackId` null = don't subscribe.
- * A missed-message gap also calls `onChange` (REST reconcile).
+ * A missed-message gap, and every (re)subscribe, also call `onChange` (REST reconcile).
  */
 export const useFeedbackCampaignEvents = (
   feedbackId: string | null | undefined,
@@ -63,6 +63,11 @@ export const useFeedbackCampaignEvents = (
         if (CAMPAIGN_LEVEL_EVENTS.has(e.type)) onChange();
       },
       onGap: onChange,
+      // The channel is live — on the FIRST subscribe AND after every reconnect. A
+      // publication can land before the subscribe completes, or while the socket was
+      // down, and Centrifugo replays nothing to a fresh subscription — so reconcile
+      // once from REST here (event-driven, not polling) and nothing is missed.
+      onSubscribed: onChange,
     },
   );
 };

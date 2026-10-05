@@ -41,8 +41,11 @@ const ScaleField = ({
   min: number;
   max: number;
 }): JSX.Element => {
+  // Coerce: a range that ever arrives as a string would compare lexicographically.
+  const lo = Number.isFinite(Number(min)) ? Math.trunc(Number(min)) : FB_DEFAULT_MIN_SCALE;
+  const hi = Number.isFinite(Number(max)) ? Math.trunc(Number(max)) : FB_DEFAULT_MAX_SCALE;
   const steps: number[] = [];
-  for (let n = min; n <= max; n++) steps.push(n);
+  for (let n = lo; n <= hi; n++) steps.push(n);
   return (
     <View>
       <View style={styles.scaleGrid}>
@@ -408,9 +411,9 @@ const styles = StyleSheet.create({
   req: { color: ST.danger },
   scaleGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   scaleBtn: {
-    flexGrow: 1,
-    flexBasis: 40,
-    minWidth: 40,
+    // Fixed width, NO flexGrow: a grow factor made a button that wrapped onto its own row
+    // (e.g. the 7th of a 3–9 scale on a narrow phone) stretch across the whole line.
+    width: 40,
     height: 46,
     borderRadius: 11,
     borderWidth: 1.5,

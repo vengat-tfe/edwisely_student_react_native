@@ -288,6 +288,11 @@ export const FeedbackListScreen = (): JSX.Element => {
 
   const footer = (
     <View>
+      {loading && items.length === 0 ? (
+        <View style={styles.loaderRow}>
+          <ActivityIndicator size="large" color={PRIMARY.solid} />
+        </View>
+      ) : null}
       {(isFetchingNextPage || (filterIncomplete && visible.length === 0)) && !nothingAtAll ? (
         <View style={styles.spinnerRow}>
           <ActivityIndicator size="small" color={T.mutedSoft} />
@@ -316,35 +321,28 @@ export const FeedbackListScreen = (): JSX.Element => {
         subtitle="Share your experience - responses are anonymous and help improve teaching & campus life"
         onBack={() => navigation.goBack()}
       />
-      {loading && items.length === 0 ? (
-        <View style={[styles.body, styles.flex1]}>
-          {header}
-          <View style={styles.loaderRow}>
-            <ActivityIndicator size="large" color={PRIMARY.solid} />
-          </View>
-        </View>
-      ) : (
-        <FlatList
-          data={visible}
-          keyExtractor={(i) => String(i.feedback_id)}
-          renderItem={({ item }) => <ItemCard item={item} onOpen={open} />}
-          ItemSeparatorComponent={() => <View style={styles.sep} />}
-          ListHeaderComponent={header}
-          ListFooterComponent={footer}
-          contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 36 }]}
-          keyboardShouldPersistTaps="handled"
-          onEndReached={loadMore}
-          onEndReachedThreshold={0.4}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor={PRIMARY.solid}
-              colors={[PRIMARY.solid]}
-            />
-          }
-        />
-      )}
+      {/* ONE list for loading and loaded alike: swapping to a separate loading tree when a
+          new search term starts would remount the search box (losing focus + keyboard). */}
+      <FlatList
+        data={visible}
+        keyExtractor={(i) => String(i.feedback_id)}
+        renderItem={({ item }) => <ItemCard item={item} onOpen={open} />}
+        ItemSeparatorComponent={() => <View style={styles.sep} />}
+        ListHeaderComponent={header}
+        ListFooterComponent={footer}
+        contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 36 }]}
+        keyboardShouldPersistTaps="handled"
+        onEndReached={loadMore}
+        onEndReachedThreshold={0.4}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={PRIMARY.solid}
+            colors={[PRIMARY.solid]}
+          />
+        }
+      />
     </View>
   );
 };

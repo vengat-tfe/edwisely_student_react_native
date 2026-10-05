@@ -12,11 +12,17 @@ import {
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { FeedbackCard } from '../components/FeedbackCard';
 import { Banner, Bar, ErrorStrip, PageHeader, pctOf, SectionLabel } from '../components/ui';
-import { sortedSubjects, subjectStatus, termLabel, unavailableMessage } from '../data';
+import {
+  istInstantMs,
+  sortedSubjects,
+  subjectStatus,
+  termLabel,
+  unavailableMessage,
+} from '../data';
 import { useSemesterHub } from '../hooks/useFeedback';
 import { useCoalesced, useFeedbackCampaignEvents } from '../hooks/useFeedbackRealtime';
 import { Icon } from '../Icons';
@@ -48,6 +54,17 @@ export const FeedbackSemHubScreen = (): JSX.Element => {
     void hubQ.refetch();
   });
   useFeedbackCampaignEvents(feedbackId, refreshSoon);
+
+  // End time reached while the hub is open: pending subjects become missed.
+  const hubDeadline = hub?.status === 'open' ? istInstantMs(hub.doe) : null;
+  useEffect(() => {
+    if (hubDeadline == null) return;
+    const delay = hubDeadline - Date.now() + 1000;
+    if (delay > 2_147_483_647) return;
+    const t = setTimeout(() => void hubQ.refetch(), Math.max(0, delay));
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hubDeadline]);
 
   const onRefresh = (): void => {
     setRefreshing(true);

@@ -18,6 +18,7 @@ import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { isOfflineError } from '@core/api';
 import { showAlert, showToast } from '@core/utils';
 
 import { selectAuthProfile } from '@modules/auth';
@@ -42,6 +43,8 @@ import {
   firstSectionIndexOf,
   hasUnsavedChanges,
   initialView,
+  istInstantMs,
+  refusalMessage,
   seedDrafts,
   serverSavable,
   sortedSubjects,
@@ -67,6 +70,8 @@ type Route = RouteProp<FeedbackStackParamList, 'FeedbackResponse'>;
 type View_ = 'form' | 'review' | 'submitted';
 
 const AUTOSAVE_MS = 1500;
+const DEADLINE_SLACK_MS = 1000; // let the server's clock pass doe before re-checking
+const MAX_TIMEOUT_MS = 2_147_483_647; // setTimeout's cap — a farther deadline isn't scheduled
 const sigOf = (form: FeedbackFormData, drafts: AnswerDraftStore): string =>
   JSON.stringify(buildAnswerPayload(form, drafts));
 /** Plain IST "2026-06-20 23:59:00" → epoch ms (0 when absent/unparseable). */
@@ -163,19 +168,43 @@ export const FeedbackResponseScreen = (): JSX.Element => {
     [feedbackId, csmId],
   );
 
+  // A submit is under way / done: no autosave may start (the server locks the response on
+  // submit, so a save landing after it is refused). `inflightSave` lets the submit wait
+  // for a save already on the wire so the two reach the server in order.
+  const submittingRef = useRef(false);
+  const inflightSave = useRef<Promise<unknown> | null>(null);
+  const recheckRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));
+
   const flush = useCallback((): void => {
+    if (submittingRef.current) return;
     const { form: f, drafts: d, view: v } = latest.current;
     if (!f || v !== 'form' || !serverSavable(f)) return;
     const sig = sigOf(f, d);
     if (sig === lastSavedSig.current) return;
-    mutateSave(buildAnswerPayload(f, d))
+    const p = mutateSave(buildAnswerPayload(f, d))
       .then(() => markSaved(sig))
-      .catch(() => {
+      .catch((err: unknown) => {
+        // The response was submitted meanwhile — this save was just superseded.
+        if (submittingRef.current || viewRef.current !== 'form') return;
         // Once per payload — a retry of the same answers doesn't re-toast.
         if (failedSig.current === sig) return;
         failedSig.current = sig;
-        showToast("Couldn't save your answers — check your connection.");
+        const refusal = refusalMessage(err);
+        if (!refusal) {
+          showToast("Couldn't save your answers — check your connection.");
+          return;
+        }
+        // The server SAID NO (closed, removed, locked…) — not a connectivity problem.
+        // Re-check so the screen reflects it (and tells the student why); fall back to
+        // the server's own message if the re-check has nothing more to say.
+        void recheckRef.current().then((told) => {
+          if (!told) showToast(refusal);
+        });
+      })
+      .finally(() => {
+        if (inflightSave.current === p) inflightSave.current = null;
       });
+    inflightSave.current = p;
   }, [mutateSave, markSaved]);
 
   useEffect(() => {
@@ -197,21 +226,55 @@ export const FeedbackResponseScreen = (): JSX.Element => {
   // ── realtime: campaign closed / deleted / audience changed ──
   // Silent re-check; the seed effect never reseeds while editing, so drafts are untouched.
   // The server decides: a refusal (closed, trashed, no longer assigned) leaves the screen.
-  const recheckForm = useCallback((): void => {
-    void formQ.refetch().then((res) => {
-      if (res.isError) {
-        showAlert(unavailableMessage(res.error), () => navigation.goBack());
-        return;
-      }
-      if (viewRef.current === 'form' && res.data && !res.data.is_editable) {
-        showAlert('This feedback is no longer open for responses.');
-        setView('review');
-      }
-    });
+  // Resolves true when it told the student something (so a caller doesn't add a second,
+  // vaguer message on top).
+  const recheckForm = useCallback(
+    (): Promise<boolean> =>
+      formQ.refetch().then((res) => {
+        if (res.isError) {
+          // Only a real refusal (removed from the audience, withdrawn, closed…) leaves the
+          // screen — a network blip must not throw a student out of a half-written form.
+          if (refusalMessage(res.error) == null) return false;
+          showAlert(unavailableMessage(res.error), () => navigation.goBack());
+          return true;
+        }
+        if (viewRef.current === 'form' && res.data && !res.data.is_editable) {
+          // Closed before its end time = the faculty closed it; otherwise the end time
+          // passed (closeFeedback never moves doe — same inference as the web).
+          const closed = res.data.status === 'closed';
+          const byFaculty = closed && (istInstantMs(res.data.doe) ?? 0) > Date.now();
+          showAlert(
+            byFaculty
+              ? 'This feedback has been closed by the faculty and no longer accepts responses.'
+              : closed
+                ? 'The end time for this feedback has passed, so it no longer accepts responses.'
+                : 'This feedback is no longer open for responses.',
+          );
+          setView('review');
+          return true;
+        }
+        return false;
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formQ.refetch, navigation]);
-  const recheckSoon = useCoalesced(recheckForm);
+    [formQ.refetch, navigation],
+  );
+  // flush (above) needs this, but is declared first — read through a ref.
+  recheckRef.current = recheckForm;
+  const recheckSoon = useCoalesced((): void => void recheckForm());
   useFeedbackCampaignEvents(feedbackId, recheckSoon);
+
+  // End time reached while an editable form / review is open: the backend refuses every
+  // write from then on, so re-check at the deadline instead of letting the student keep
+  // answering into a refused save. The server decides (a faculty reopen can outlive doe).
+  const editableDeadline =
+    (view === 'form' || view === 'review') && form?.is_editable ? istInstantMs(form.doe) : null;
+  useEffect(() => {
+    if (editableDeadline == null) return;
+    const delay = editableDeadline - Date.now() + DEADLINE_SLACK_MS;
+    if (delay > MAX_TIMEOUT_MS) return;
+    const t = setTimeout(() => void recheckForm(), Math.max(0, delay));
+    return () => clearTimeout(t);
+  }, [editableDeadline, recheckForm]);
 
   // ── editing ──
   const setAnswer = (id: string, d: AnswerDraft): void => {
@@ -230,6 +293,7 @@ export const FeedbackResponseScreen = (): JSX.Element => {
   };
 
   const startEdit = (): void => {
+    submittingRef.current = false; // editing a submitted response again — a new submit cycle
     if (form) {
       const restored = restoreMirror(form, seedDrafts(form));
       if (restored) setDrafts(restored);
@@ -254,8 +318,11 @@ export const FeedbackResponseScreen = (): JSX.Element => {
         const sig = sigOf(form, drafts);
         await mutateSave(buildAnswerPayload(form, drafts));
         markSaved(sig);
-      } catch {
-        showAlert('Could not save your answers — please try again.');
+      } catch (err) {
+        if (isOfflineError(err)) return;
+        const refusal = refusalMessage(err);
+        if (refusal) showAlert(refusal, () => navigation.goBack());
+        else showAlert('Could not save your answers — please try again.');
         return;
       }
     }
@@ -270,7 +337,9 @@ export const FeedbackResponseScreen = (): JSX.Element => {
   const handleSubmit = async (): Promise<void> => {
     if (!form) return;
     setMissing(null);
+    submittingRef.current = true; // blocks further autosaves, incl. the pending timer
     try {
+      await inflightSave.current; // a save already on the wire lands BEFORE the submit
       await submit.mutateAsync(buildAnswerPayload(form, drafts));
       // Recorded on the server — nothing left on the device to restore.
       clearDraftMirror(uid, feedbackId, csmId);
@@ -280,11 +349,20 @@ export const FeedbackResponseScreen = (): JSX.Element => {
       // Reseeds from the now-recorded answers (the view is no longer 'form').
       void formQ.refetch();
     } catch (err) {
+      submittingRef.current = false; // the submit failed — autosave may resume
       if (err instanceof FeedbackValidationError) {
         setMissing(err.missing);
         const idx = firstSectionIndexOf(form, err.missing);
         if (paged && idx >= 0) setSection(idx);
         scrollTop();
+        return;
+      }
+      if (isOfflineError(err)) return; // the shared offline popup already told them
+      // E.g. the faculty removed this student mid-answer — say why, then leave: the form
+      // can't be submitted any more.
+      const refusal = refusalMessage(err);
+      if (refusal) {
+        showAlert(refusal, () => navigation.goBack());
         return;
       }
       showAlert('Could not submit your feedback — please try again.');

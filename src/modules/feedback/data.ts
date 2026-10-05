@@ -80,6 +80,16 @@ const parseIst = (raw: string | null): Date | null => {
   const d = new Date(raw.replace(' ', 'T'));
   return Number.isNaN(d.getTime()) ? null : d;
 };
+const IST_OFFSET_MS = 330 * 60 * 1000;
+/** The absolute instant of an IST wall-clock string — unlike `new Date(raw)`, independent
+ *  of the device's own time zone (the deadline must fire at 3:50 IST, wherever the phone is). */
+export const istInstantMs = (ist: string | null | undefined): number | null => {
+  const m = ist?.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  const [y, mo, d, h, mi, s] = m.slice(1).map((x) => Number(x ?? 0));
+  return Date.UTC(y ?? 0, (mo ?? 1) - 1, d ?? 1, h ?? 0, mi ?? 0, s ?? 0) - IST_OFFSET_MS;
+};
+
 /** "20 Jun, 11:59 pm" — built by hand (Hermes' Intl support varies by platform). */
 const dayTime = (d: Date): string => {
   const h = d.getHours();
@@ -229,6 +239,19 @@ export const unavailableMessage = (err: unknown): string =>
   err instanceof ApiError && typeof err.details === 'string' && err.details
     ? err.details
     : 'This feedback is not available right now.';
+
+/** The backend's own refusal text for a 4xx on a write (removed from the audience, closed,
+ *  not assigned, …), or null when the failure isn't a refusal (network, 5xx, offline). */
+export const refusalMessage = (err: unknown): string | null =>
+  err instanceof ApiError &&
+  err.kind !== 'offline' &&
+  typeof err.status === 'number' &&
+  err.status >= 400 &&
+  err.status < 500 &&
+  typeof err.details === 'string' &&
+  err.details
+    ? err.details
+    : null;
 
 /** A response already on record opens on Review first (edit is a deliberate step). */
 export const initialView = (form: FeedbackFormData): 'form' | 'review' =>
