@@ -84,6 +84,14 @@ export const Icon = {
       {s('M4 21c0-4 4-6 8-6s8 2 8 6', c, sw)}
     </>
   )),
+  // "Invite more" on the group card (web uses lucide user-plus).
+  userPlus: make((c, sw) => (
+    <>
+      <Circle cx={9} cy={8} r={3.6} stroke={c} strokeWidth={sw} />
+      {s('M2.5 20c0-3.4 2.9-5.5 6.5-5.5s6.5 2.1 6.5 5.5', c, sw)}
+      {s('M19 8v6M16 11h6', c, sw)}
+    </>
+  )),
   users: make((c, sw) => (
     <>
       <Circle cx={9} cy={8} r={3.4} stroke={c} strokeWidth={sw} />

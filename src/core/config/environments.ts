@@ -14,6 +14,13 @@ export interface EnvironmentConfig {
   apiBaseUrl: string;
   /** Sent to / used by the Lambda APIs to pick their environment. */
   appEnvironment: LambdaEnv;
+  /**
+   * The LEGACY Python API root (with trailing slash) — what the legacy iOS app called
+   * `pythonUrl`. Only the ported native features use it (Feedbacks: nativefeatures/ios/
+   * feedbacks), authenticated with the token from `/auth/getLegacyToken`. Values are the
+   * legacy app's `stagingPythonBaseUrl` / `proPythonBaseUrl` (Constants.swift:26/28).
+   */
+  legacyApiBaseUrl: string;
   /** Freshdesk Help Center (tickets). Domain has no https:// prefix; the API key
    *  ships in the bundle (direct-from-app). Empty → Help Center error state. */
   freshdesk: { domain: string; apiKey: string };
@@ -36,6 +43,7 @@ export const ENVIRONMENTS: Record<AppEnv, EnvironmentConfig> = {
   staging: {
     apiBaseUrl: 'https://studenthackathon.edwisely.com',
     appEnvironment: 'test',
+    legacyApiBaseUrl: 'https://stagingstudentpython.edwisely.com/',
     ...FRESHWORKS,
   },
   production: {
@@ -43,8 +51,35 @@ export const ENVIRONMENTS: Record<AppEnv, EnvironmentConfig> = {
     // production currently share the same backend.
     apiBaseUrl: 'https://studentapp.edwisely.com/',
     appEnvironment: 'vapt',
+    legacyApiBaseUrl: 'https://dbchangesstudent.edwisely.com/',
     ...FRESHWORKS,
   },
 };
 
 export const DEFAULT_APP_ENV: AppEnv = 'staging';
+
+/**
+ * Datadog (RUM + Logs + Trace + network tracking). ONE shared RUM app for BOTH Android and iOS —
+ * split in the dashboard by the `@platform` global attribute / `@os.name` facet, not by credentials.
+ * The client token is safe to embed. Consumed ONLY through the `@core/datadog` seam.
+ *  - site US5 → dashboard at https://us5.datadoghq.com
+ *  - the Datadog `env` is derived from APP_ENV in the seam ('production' → 'prod', else 'staging').
+ *  - firstPartyHosts are SUFFIX matches against this app's OWN backends (confirmed by grep):
+ *    `edwisely.com` covers the staging/prod REST APIs + the wss://socketcomm.edwisely.com socket;
+ *    `execute-api.ap-south-1.amazonaws.com` covers every Lambda API-Gateway. (No lambda-url hosts
+ *    exist in this codebase.) CDNs / Google / fonts / third-parties are deliberately excluded.
+ */
+export const DATADOG = {
+  // applicationId: '07977082-df9f-411e-90bb-26c42caa1c19',
+  // clientToken: 'pub2512bcbe5d0547fd111f4892f8f9d589',
+  clientToken: 'pub01fe742807495ee09d0cfde85a6c74c8', //Edwisely Student Mobile V2
+  applicationId: 'f9889d27-f46a-4115-93b5-7b1feb2cd875', //Edwisely Student Mobile V2
+  site: 'US5',
+  service: 'edwisely-student-mobile',
+  firstPartyHosts: ['edwisely.com', 'execute-api.ap-south-1.amazonaws.com'],
+  longTaskThresholdMs: 250,
+  // Session Replay baseline sample rate (%), mirroring web's `sessionReplaySampleRate: 5`. Recording
+  // is driven from JS (see datadog.ddog.ts): this % of launches record from start, plus every
+  // errored session records via the record-on-error hook.
+  sessionReplaySampleRate: 5,
+} as const;

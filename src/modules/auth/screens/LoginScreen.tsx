@@ -7,13 +7,14 @@
 // (button disabled until it ends); everything else → "Alert" popup with the server
 // message. The hero has NO back button (shifted up); name/logo/domain from the brand.
 import { useRef, useState } from 'react';
-import { Keyboard, StyleSheet, Text, type TextInput, View } from 'react-native';
+import { Keyboard, Platform, StyleSheet, Text, type TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { isOfflineError } from '@core/api';
+import { ApiError, isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
+import { datadog } from '@core/datadog';
 import { appConfig } from '@core/config/appConfig';
 import { AI_BRAND, AI_ENABLED, BRAND_LETTER, BRAND_NAME } from '@core/config/brandStrings';
 import { env } from '@core/config/env';
@@ -97,6 +98,9 @@ export const LoginScreen = (): JSX.Element => {
   // Timers are stored as absolute deadlines (epoch ms) and the live seconds are
   // derived from the clock — so they survive app backgrounding / device lock.
   const [lockUntil, setLockUntil] = useState<number | null>(null);
+  // TRUE for a lock with NO timer (state:'locked' with no retry_after/blocked_time — a
+  // permanent "contact support" block). The banner then shows the message with no countdown.
+  const [permanentLock, setPermanentLock] = useState(false);
   // Server `message` captured when the lock/cooldown is applied — the banner shows THIS
   // (message-driven) with the live timer appended, not a hardcoded string.
   const [lockMsg, setLockMsg] = useState('');
@@ -130,7 +134,8 @@ export const LoginScreen = (): JSX.Element => {
   const otpExpiry = useCountdown(otpExpiryUntil); // code validity countdown
   const rateLeft = useCountdown(rateLimitUntil); // sendOtp rate-limit countdown
 
-  const locked = lockLeft > 0;
+  // Locked = an active countdown OR a timer-less permanent lock.
+  const locked = lockLeft > 0 || permanentLock;
   const rateLimited = rateLeft > 0;
   // Resend stays available once the code has EXPIRED (the user needs a fresh code);
   // the per-session cap only limits impatient resends while a code is still valid.
@@ -161,6 +166,9 @@ export const LoginScreen = (): JSX.Element => {
     if (bannerShown()) bumpShake();
     setLockMsg(message);
     setLockUntil(seconds > 0 ? Date.now() + seconds * 1000 : null);
+    // No timer (e.g. state:'locked' with no retry_after/blocked_time) → a permanent lock:
+    // show the message persistently with no countdown, instead of silently dropping it.
+    setPermanentLock(seconds <= 0);
     setError(''); // lock banner has display priority; drop any stale error
     setDirtySinceLock(false);
   };
@@ -172,6 +180,7 @@ export const LoginScreen = (): JSX.Element => {
    */
   const clearStaleLock = (): void => {
     setLockUntil(null);
+    setPermanentLock(false);
     setDirtySinceLock(false);
   };
   /** Switch sign-in mode and reset the lock-edit guard (avoids cross-mode leak). */
@@ -274,6 +283,11 @@ export const LoginScreen = (): JSX.Element => {
       await handleLoginResult(res, { userName: roll.trim(), userNameType: 'roll_number' });
     } catch (e) {
       if (isOfflineError(e)) return; // the api layer already showed the offline alert
+      // Datadog custom action — support/debug signal for login failures (offline excluded above).
+      datadog.rum.addAction('auth.login_failed', {
+        method: 'password',
+        reason: e instanceof ApiError ? e.kind : String(e),
+      });
       showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
@@ -367,6 +381,11 @@ export const LoginScreen = (): JSX.Element => {
       // instead of re-typing all six.
     } catch (e) {
       if (isOfflineError(e)) return; // the api layer already showed the offline alert
+      // Datadog custom action — support/debug signal for login failures (offline excluded above).
+      datadog.rum.addAction('auth.login_failed', {
+        method: 'otp',
+        reason: e instanceof ApiError ? e.kind : String(e),
+      });
       showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
@@ -394,7 +413,9 @@ export const LoginScreen = (): JSX.Element => {
           kind={locked ? 'lock' : 'error'}
           message={
             locked
-              ? `${lockMsg || 'Sign-in temporarily blocked.'} — try again in <b>${fmt(lockLeft)}</b>`
+              ? lockLeft > 0
+                ? `${lockMsg || 'Sign-in temporarily blocked.'} — try again in <b>${fmt(lockLeft)}</b>`
+                : lockMsg || 'Your account has been blocked.' // permanent lock: no countdown
               : rateLimited
                 ? `${rateMsg || 'Please wait before requesting another OTP.'} — try again in <b>${rateLeft}s</b>`
                 : error
@@ -512,6 +533,15 @@ export const LoginScreen = (): JSX.Element => {
                         onChangeText={setRoll}
                         editable={!locked}
                         autoCapitalize="characters"
+                        autoCorrect={false}
+                        // ⚠️ PLATFORM/Android: 'visible-password' turns OFF Gboard's composing +
+                        // suggestion region entirely (like a secureTextEntry field does). That
+                        // region is what desyncs against this field's uppercase `transform` +
+                        // forced re-render and RE-INSERTS characters ("typing multiple chars" →
+                        // "TEST" became "TTESTTEST"). autoCorrect:false alone doesn't remove the
+                        // compose region on Gboard; visible-password does. (Also never set
+                        // autoComplete:'username' here — it re-enables that mode.)
+                        keyboardType={Platform.OS === 'android' ? 'visible-password' : 'default'}
                         placeholder="e.g. 21CSE042"
                         returnKeyType="next"
                         blurOnSubmit={false}

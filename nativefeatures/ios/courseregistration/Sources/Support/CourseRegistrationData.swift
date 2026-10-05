@@ -14,6 +14,7 @@
 //
 
 import Foundation
+import NativeFeaturesCommon
 
 // MARK: - CourseRegistrationData
 struct CourseRegistrationData: Codable {

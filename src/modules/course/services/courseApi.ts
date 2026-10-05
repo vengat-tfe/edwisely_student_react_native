@@ -14,6 +14,7 @@ import type {
   CourseAnalytics,
   CourseListItem,
   CourseOverview,
+  PPTDeck,
   PracticeTestsInfo,
   StudyContent,
   SubjectRef,
@@ -43,7 +44,15 @@ const num = (v: unknown, fallback = 0): number =>
   typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 
 const mapCourse = (c: ApiCourseListItem): CourseListItem => {
-  const acct = c.college_account_details?.[0];
+  const accts = c.college_account_details ?? [];
+  const accountIds = [
+    ...new Set(
+      accts.map((a) => a?.college_account_id).filter((id): id is number => typeof id === 'number'),
+    ),
+  ];
+  const facultyNames = [
+    ...new Set(accts.map((a) => a?.faculty_name?.trim()).filter((n): n is string => Boolean(n))),
+  ];
   return {
     csmId: c.college_subject_mapping_id,
     sectionId: c.section_id,
@@ -54,18 +63,25 @@ const mapCourse = (c: ApiCourseListItem): CourseListItem => {
     code: c.subject_code?.trim() || null, // ⚠️ null in live data — never substitute csmId
     unitsCount: num(c.units_count),
     topicsCount: num(c.topics_count),
-    accountId: typeof acct?.college_account_id === 'number' ? acct.college_account_id : null,
-    faculty: acct?.faculty_name?.trim() || null,
+    accountIds,
+    faculty: facultyNames.length ? facultyNames.join(', ') : null,
     completionPct: Math.round(num(c.stats?.course_completion_percentage)),
     participation: Math.round(num(c.stats?.participation)),
     performance: Math.round(num(c.stats?.performance)),
   };
 };
 
-const subjectParams = ({ csmId, sectionId, accountId }: SubjectRef): Record<string, number> => ({
+// college_account_id takes EVERY faculty on the subject, comma-joined — the same shape web sends.
+// With only the first id, the backend still returns subject-level materials but silently drops
+// the unit-level ones uploaded by any other faculty.
+const subjectParams = ({
+  csmId,
+  sectionId,
+  accountIds,
+}: SubjectRef): Record<string, number | string> => ({
   college_subject_mapping_id: csmId,
   section_id: sectionId,
-  ...(accountId ? { college_account_id: accountId } : {}),
+  ...(accountIds.length ? { college_account_id: accountIds.join(',') } : {}),
 });
 
 export const courseApi = {
@@ -92,10 +108,21 @@ export const courseApi = {
       })
       .then((res) => res.data),
 
-  // GET /getStudyContent → units → topics → cards/simulations + materials.
+  // GET /getStudyContentV2 → units + materials (incl. shared PPT decks) + course-level
+  // simulations. A superset of V1 with the same params; web sends the same
+  // college_account_id list, so the multi-faculty unit materials keep working.
   getStudyContent: (ref: SubjectRef): Promise<StudyContent> =>
     coursePage
-      .get<ApiEnvelope<StudyContent>>('/getStudyContent', { params: subjectParams(ref) })
+      .get<ApiEnvelope<StudyContent>>('/getStudyContentV2', { params: subjectParams(ref) })
+      .then((res) => res.data),
+
+  // GET /getPPTDeck → one shared deck's slides. Access is re-checked server-side on every
+  // call (404 "Presentation not found." when it isn't shared with this student).
+  getPPTDeck: (deckId: number, sectionId?: number): Promise<PPTDeck> =>
+    coursePage
+      .get<ApiEnvelope<PPTDeck>>('/getPPTDeck', {
+        params: sectionId ? { deck_id: deckId, section_id: sectionId } : { deck_id: deckId },
+      })
       .then((res) => res.data),
 
   // GET /getPracticeTestsInfo → in-progress / completed practice tests (csm only).

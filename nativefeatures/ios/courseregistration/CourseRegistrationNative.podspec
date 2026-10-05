@@ -23,8 +23,10 @@ Pod::Spec.new do |s|
   # Sources/CourseRegistration  the ported feature files (verbatim from the iOS app,
   #                             except three commented PORT EDITs in
   #                             CourseRegChooseFaultyVC — see that file's header)
-  # Sources/Shared              slim re-implementations of WebServices/Utils/
-  #                             ProgressView/alerts + the CRSession RN seam
+  # Sources/Shared              course-registration-only glue: its three Lambda
+  #                             endpoints, constants, and the CRSession RN seam.
+  #                             (WebServices/Utils/ProgressView/alerts moved to the
+  #                             NativeFeaturesCommon pod — see nativefeatures/ios/common.)
   # Sources/Support             CourseRegistrationData, borrowed from the legacy
   #                             dashboard response model
   # Sources/Bridge              the RN bridge (the only RN-aware code)
@@ -57,6 +59,10 @@ Pod::Spec.new do |s|
   ]
 
   # ── Dependencies ───────────────────────────────────────────────────────────
+  # The shared helpers (ProgressView, alerts, toast/status bar, UIColor hex,
+  # WebServices) — one copy for every ported feature. Local pod, linked by
+  # plugins/withNativeFeatures.js ahead of the feature pods.
+  s.dependency 'NativeFeaturesCommon'
   # Alamofire is pinned to v4 because the ported call sites use `DataResponse<Any>`
   # and `Alamofire.SessionManager`, which do not exist in Alamofire 5. (The faculty
   # app's attendance port pins the same version, and they resolve identically.)

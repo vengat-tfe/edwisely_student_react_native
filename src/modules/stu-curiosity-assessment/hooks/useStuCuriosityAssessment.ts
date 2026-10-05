@@ -4,7 +4,10 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 
 import type { ApiError } from '@core/api';
 
-import { stuCuriosityAssessmentApi } from '../services/stuCuriosityAssessmentApi';
+import {
+  attemptTokenStore,
+  stuCuriosityAssessmentApi,
+} from '../services/stuCuriosityAssessmentApi';
 import type {
   CuriosityAttemptLive,
   CuriosityAttemptPreview,
@@ -17,7 +20,8 @@ import type {
 export const stuCuriosityAssessmentKeys = {
   all: ['stuCuriosityAssessment'] as const,
   preview: (id: string) => [...stuCuriosityAssessmentKeys.all, 'preview', id] as const,
-  live: (id: string) => [...stuCuriosityAssessmentKeys.all, 'live', id] as const,
+  live: (id: string, force: boolean) =>
+    [...stuCuriosityAssessmentKeys.all, 'live', id, force ? 'force' : 'enter'] as const,
   results: (id: string) => [...stuCuriosityAssessmentKeys.all, 'results', id] as const,
 };
 
@@ -35,18 +39,32 @@ export const useCuriosityAttemptPreview = (assessmentId: string) =>
     meta: { silent: true },
   });
 
-/** Real live call behind the Assessment screen (GET /getCuriosityAttempt?mode=live) —
- *  anchors the timer and flips the assessment to writing. `gcTime: 0` + `retry: false`:
- *  this "enter the attempt" call must never render a stale cached attempt (e.g. a
- *  reopened, already-submitted assessment would otherwise flash the old reading/
- *  timer before the fresh 409 arrives) — every mount re-fetches from empty and fails
- *  fast. `silent`: 403/409 (already submitted / closed / not open / reading not
- *  ready) are shown as a toast and block the screen instead of the global popup. */
-export const useCuriosityAttemptLive = (assessmentId: string) =>
+/** ENTERS the attempt behind the Assessment screen (GET /getCuriosityAttempt?mode=live WITH
+ *  `device` — claims the one-device lease, anchors the timer, flips to writing). The stored
+ *  `attempt_token` is sent so a restart on the SAME device re-enters silently; the fresh token in
+ *  the response is stored for every later read/write. `force` = the student confirmed "Continue
+ *  here" on the ATTEMPT_IN_PROGRESS_ELSEWHERE prompt — it's part of the key, so flipping it runs
+ *  exactly one forced entry. Refreshes must NOT refetch this query (that would be a re-entry):
+ *  they go through `readAttemptLive` and write the result into this key with setQueryData.
+ *  `gcTime: 0` + `retry: false`: never render a stale cached attempt; fail fast. `silent`: every
+ *  403/409 is handled by the screen (removal / lease prompt / closed), not the global popup. */
+export const useCuriosityAttemptLive = (
+  assessmentId: string,
+  userId: number | undefined,
+  force: boolean,
+) =>
   useQuery<CuriosityAttemptLive, ApiError>({
-    queryKey: stuCuriosityAssessmentKeys.live(assessmentId),
-    queryFn: () => stuCuriosityAssessmentApi.getAttemptLive(Number(assessmentId)),
-    enabled: Boolean(assessmentId),
+    queryKey: stuCuriosityAssessmentKeys.live(assessmentId, force),
+    queryFn: async () => {
+      const id = Number(assessmentId);
+      const stored = userId != null ? attemptTokenStore.get(userId, id) : undefined;
+      const attempt = await stuCuriosityAssessmentApi.enterAttemptLive(id, stored, force);
+      if (userId != null && attempt.attempt_token) {
+        attemptTokenStore.set(userId, id, attempt.attempt_token);
+      }
+      return attempt;
+    },
+    enabled: Boolean(assessmentId) && userId != null,
     gcTime: 0,
     retry: false,
     meta: { silent: true },
@@ -56,25 +74,32 @@ export const useCuriosityAttemptLive = (assessmentId: string) =>
  *  and shown inline by the Assessment screen (see FRONTEND_HANDOFF_FINAL.md §2.2),
  *  so the global error popup would be a duplicate. */
 export const useGradeQuestion = () =>
-  useMutation<CuriosityGradedQuestion, ApiError, { id: number; question: string }>({
-    mutationFn: (input) => stuCuriosityAssessmentApi.gradeQuestion(input.id, input.question),
+  useMutation<
+    CuriosityGradedQuestion,
+    ApiError,
+    { id: number; question: string; attemptToken?: string }
+  >({
+    mutationFn: (input) =>
+      stuCuriosityAssessmentApi.gradeQuestion(input.id, input.question, input.attemptToken),
     meta: { silent: true },
   });
 
 /** Real call — POST /submitCuriosity. Ends the attempt (Submit assessment button
  *  AND End → "Yes, submit" both funnel through the Assessment screen's shared
- *  `finish()`).
- *
- *  `silentKinds: ['forbidden']` — a 403 here means the faculty REMOVED this student
- *  mid-attempt. The screen handles that itself: it leaves the assessment and toasts the
- *  reason (same as the realtime `exam.student_removed` path), so the global popup would be a
- *  second, blunter copy of the same sentence ("Something went wrong. You are not assigned to
- *  this assessment."). Every OTHER failure still raises the popup, because a genuine
- *  network/server error must not swallow a submit. */
+ *  `finish()`), carrying the lease `attempt_token`. */
 export const useSubmitCuriosity = () =>
-  useMutation<CuriositySubmitResult, ApiError, { id: number; reason: CuriositySubmitReason }>({
-    mutationFn: (input) => stuCuriosityAssessmentApi.submitCuriosity(input.id, input.reason),
-    meta: { silentKinds: ['forbidden'] },
+  useMutation<
+    CuriositySubmitResult,
+    ApiError,
+    { id: number; reason: CuriositySubmitReason; attemptToken?: string }
+  >({
+    mutationFn: (input) =>
+      stuCuriosityAssessmentApi.submitCuriosity(input.id, input.reason, input.attemptToken),
+    // Fully silent: the screen owns every outcome. 403 (removed) and the lease 409
+    // (ATTEMPT_TAKEN_OVER) tear the attempt down with their own message; any OTHER failure is
+    // shown by the screen via showAlert (a 409 is kind 'unknown', so `silentKinds` can't
+    // separate the lease 409 from a genuine one).
+    meta: { silent: true },
   });
 
 /** Real call — GET /getCuriosityResults. `retry: false` + `silent`: a 409

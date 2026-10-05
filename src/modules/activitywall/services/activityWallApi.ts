@@ -4,6 +4,7 @@
 // lives in ONE place (`map`), so any backend shape drift is a one-function fix.
 import { api, apiFor } from '@core/api';
 import { env } from '@core/config/env';
+import { toFeedbackSubjects } from '@modules/feedbacks';
 
 import type { ActivityStatus, ButtonPhase, FacultyItem, StatusPillKey } from '../types';
 
@@ -63,6 +64,12 @@ interface RawActivity {
   priority?: number | string | null;
   is_read?: boolean | number;
   attachments?: { name: string; extension: string; url: string }[] | null;
+  // Unit Feedback (feature 7): the unit the feedback belongs to.
+  unit_id?: number | null;
+  // Subject Feedback (feature 8): one entry per subject/faculty being rated.
+  subjects_list?:
+    | { id: number; subject_name?: string | null; taught_by?: string | null; submitted?: number }[]
+    | null;
 }
 
 interface RawCounts {
@@ -167,6 +174,8 @@ const map = (a: RawActivity): FacultyItem => {
     description: a.description ?? '',
     attachments: (a.attachments ?? []).filter((f) => f && f.url),
     allGroupsAllocated: a.all_groups_allocated !== false, // default true for non-case-study feeds
+    unitId: a.unit_id ?? null,
+    feedbackSubjects: toFeedbackSubjects(a.subjects_list),
   };
 };
 

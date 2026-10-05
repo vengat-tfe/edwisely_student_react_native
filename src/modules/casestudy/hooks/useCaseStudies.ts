@@ -40,6 +40,12 @@ export const useAssignmentDetail = (
     // cache. Each entry mounts this query anew, so 'always' fires the API on every open.
     staleTime: 0,
     refetchOnMount: 'always',
+    // #27: no global error popup. This call is always made (it's the authoritative selection
+    // window), but for many assignments the flow runs on viewGroupDetails instead — and a failure
+    // here (e.g. "assignment not found") used to pop "Something went wrong" and then open the case
+    // anyway. The picker, the one screen that truly needs this data, renders its own inline
+    // ErrorState with Retry, so the popup was only ever noise.
+    meta: { silent: true },
   });
 
 export const useGroupDetails = (
@@ -56,4 +62,10 @@ export const useGroupDetails = (
     refetchOnMount: 'always',
     // No recurring poll — refreshed via refetch() at targeted points + websocket events.
     refetchIntervalInBackground: false,
+    // #29: no global error popup. This query is re-fetched constantly (the 5s/15s polls, focus,
+    // reconnect, foreground), so a single transient failure — e.g. a request cut off as the app is
+    // minimized — popped "Something went wrong" over a screen that already had good data. React
+    // Query keeps the last data on a failed refetch, and the screen shows an inline ErrorState with
+    // Retry whenever there is NO data to fall back on.
+    meta: { silent: true },
   });

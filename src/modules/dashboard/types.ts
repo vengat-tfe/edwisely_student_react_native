@@ -1,4 +1,5 @@
 import type { CourseRegistrationWindow } from '@modules/course-registration';
+import type { FeedbackSubject } from '@modules/feedbacks';
 
 import type { Icon } from './Icons';
 
@@ -94,6 +95,10 @@ export interface FacultyItem {
   endTime?: string | null;
   /** True while the faculty is still forming groups (ongoing, groups not allocated, selection closed). */
   groupsForming?: boolean;
+  /** Unit Feedback (feature 7): unit_id — opens that unit's native feedback list. */
+  unitId?: number | null;
+  /** Subject Feedback (feature 8): subjects_list — the subjects/faculty to rate. */
+  feedbackSubjects?: FeedbackSubject[];
 }
 
 export interface Course {
@@ -109,6 +114,12 @@ export interface Course {
   csmId: number;
   sectionId: number;
   accountId: number;
+  /** Every faculty account on the subject — the course page needs all of them, or unit-level
+   *  materials uploaded by any faculty but the first never load. */
+  accountIds: number[];
+  /** Every assigned faculty name, comma-joined, for the course page header (the card itself
+   *  keeps showing just the first name via `faculty`). */
+  facultyNames: string;
 }
 
 export interface MomentumItem {

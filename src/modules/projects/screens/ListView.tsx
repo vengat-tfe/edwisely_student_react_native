@@ -88,6 +88,8 @@ const ProjectCard = ({ p, onOpen }: { p: Project; onOpen: (id: string) => void }
           <FootIcon size={13} color={footColor} style={styles.footIcon} />
           <Text style={[styles.footText, { color: footColor, flex: 1 }]} numberOfLines={2}>
             {foot.text}
+            {/* The exact due date/time, emphasized so the real deadline stands out (#20/#24). */}
+            {foot.strong ? <Text style={styles.footStrong}>{foot.strong}</Text> : null}
           </Text>
         </View>
         <View style={[styles.row1, styles.footOpen]}>
@@ -445,5 +447,6 @@ const styles = StyleSheet.create({
   // Natural width, never squeezed by a long status, and centred against 1 or 2 lines.
   footOpen: { flexShrink: 0 },
   footText: { fontSize: 12, lineHeight: 17, fontFamily: FONTS.sansSemibold },
+  footStrong: { fontFamily: FONTS.sansBold },
   openText: { fontSize: 12.5, fontFamily: FONTS.sansBold, color: PT.ink },
 });

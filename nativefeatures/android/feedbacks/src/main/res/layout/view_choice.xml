@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:layout_centerVertical="true"
+    android:padding="5dp">
+
+    <com.edwisely.core.Ui.TextViewRegular
+        android:id="@+id/txtChoice"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginRight="10dp"
+        android:background="@color/bpTransparent"
+        android:gravity="center"
+        android:padding="10dp"
+        android:text=""
+        android:textColor="@color/feedback_primary_dark"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <RelativeLayout
+        android:id="@+id/layChoice"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_toRightOf="@+id/txtChoice">
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <com.edwisely.core.Ui.TextViewRegular
+                android:id="@+id/txtChipName"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_btn_app_gray"
+                android:gravity="center"
+                android:paddingLeft="10dp"
+                android:paddingTop="15dp"
+                android:paddingRight="10dp"
+                android:paddingBottom="10dp"
+                android:text=""
+                android:textColor="@color/black_pure"
+                android:textSize="15sp"
+                android:visibility="visible" />
+
+            <com.edwisely.core.Ui.TextViewBold
+                android:id="@+id/txtChipName3"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:background="@drawable/bg_btn_green_1"
+                android:padding="3dp"
+                android:text=""
+                android:textColor="@color/white"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <com.edwisely.core.Ui.TextViewBold
+                android:id="@+id/txtChipName4"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:background="@drawable/bg_btn_red_1"
+                android:padding="3dp"
+                android:text=""
+                android:textColor="@color/white"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+        </FrameLayout>
+
+        <com.edwisely.core.Ui.TextViewBold
+            android:id="@+id/txtChipName1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_toStartOf="@+id/verified"
+            android:layout_toLeftOf="@+id/verified"
+            android:gravity="center"
+            android:padding="10dp"
+            android:text=""
+            android:textColor="@color/feedback_primary_dark"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="visible" />
+
+        <com.edwisely.core.Ui.TextViewBold
+            android:id="@+id/txtChipName2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_toLeftOf="@+id/verified"
+            android:gravity="center"
+            android:padding="10dp"
+            android:text=""
+            android:textColor="@color/dark_gray"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <ImageView
+            android:id="@+id/verified"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_alignParentRight="true"
+            android:layout_marginRight="8dp"
+            android:layout_centerVertical="true"
+            android:src="@drawable/check_circle_material"
+            android:visibility="invisible" />
+    </RelativeLayout>
+</RelativeLayout>

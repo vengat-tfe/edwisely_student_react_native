@@ -13,6 +13,7 @@ import {
   Image,
   Linking,
   LogBox,
+  Pressable,
   StyleSheet,
   View,
   useWindowDimensions,
@@ -112,6 +113,11 @@ const HtmlImage = ({ uri, maxWidth }: { uri: string; maxWidth: number }): JSX.El
       source={{ uri }}
       style={{ width, height, maxWidth: '100%' }}
       resizeMode="contain"
+      // ⚠️ PLATFORM: Android-only (iOS already decodes to the target size; prop ignored there).
+      // Without it Android decodes a network image at FULL resolution — a phone-camera question
+      // photo becomes a ~48 MB bitmap and the UI stalls uploading it. "resize" downsamples at
+      // decode to roughly the view size; the aspect ratio onLoad reports is unchanged.
+      resizeMethod="resize"
       onLoad={(e) => {
         const s = e.nativeEvent?.source;
         if (s?.width && s?.height) {
@@ -162,6 +168,9 @@ export interface RichHtmlProps {
   compact?: boolean;
   /** Wrap width for layout; defaults to the window width minus a small margin. */
   contentWidth?: number;
+  /** When set, inline `<img>` become tappable and call this with the (URL-fixed) image src, so the
+   *  host can open a full-screen preview. Opt-in — omit it and images render exactly as before. */
+  onImagePress?: (uri: string) => void;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -173,6 +182,7 @@ export const RichHtml = ({
   numberOfLines,
   compact,
   contentWidth,
+  onImagePress,
   style,
 }: RichHtmlProps): JSX.Element => {
   const { width } = useWindowDimensions();
@@ -306,7 +316,18 @@ export const RichHtml = ({
     () => ({
       img: ({ tnode }) => {
         const src = tnode.attributes?.src;
-        return src ? <HtmlImage uri={src} maxWidth={effWidth} /> : null;
+        if (!src) return null;
+        const img = <HtmlImage uri={src} maxWidth={effWidth} />;
+        // Opt-in tap-to-preview: when a host passes onImagePress, the image itself is the hit target.
+        // Without it the image renders exactly as before (non-interactive), so existing callers are
+        // unaffected. `src` here is already URL-fixed (rewriteHtmlImageUrls ran on safeHtml).
+        return onImagePress ? (
+          <Pressable accessibilityRole="imagebutton" onPress={() => onImagePress(src)}>
+            {img}
+          </Pressable>
+        ) : (
+          img
+        );
       },
       // Lay a table row's cells out side-by-side. Without this each <td>/<th> renders as its own
       // full-width block and the columns stack vertically (see the `table`/`td`/`th` note above).
@@ -318,7 +339,7 @@ export const RichHtml = ({
         </View>
       ),
     }),
-    [effWidth],
+    [effWidth, onImagePress],
   );
 
   const rendered = (

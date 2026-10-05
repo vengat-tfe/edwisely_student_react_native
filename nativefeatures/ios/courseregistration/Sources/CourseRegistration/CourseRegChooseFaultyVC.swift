@@ -17,6 +17,7 @@ import FirebaseFirestore
 // Swift in the target. This app links Firebase (and therefore everything) as static
 // FRAMEWORKS, where SDWebImage is a real module and the import is required.
 import SDWebImage
+import NativeFeaturesCommon
 
 class CourseRegChooseFaultyVC: UIViewController {
     @IBOutlet weak var vsubmit: UIView!

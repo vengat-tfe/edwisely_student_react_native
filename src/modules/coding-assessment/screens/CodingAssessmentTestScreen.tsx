@@ -24,7 +24,7 @@ import {
 // on this screen once the editor's keyboard had shown at least once.
 import { KeyboardController } from 'react-native-keyboard-controller';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ExamSessionGuard, useExamSession } from 'react-native-exam-guard';
+import { ExamSessionGuard, useExamSession, type LockdownLostReason } from 'react-native-exam-guard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -32,6 +32,8 @@ import { useSelector } from 'react-redux';
 import {
   CodeMirrorEditor,
   EmptyState,
+  GuidedAccessExamMarker,
+  GuidedAccessGuide,
   Loader,
   Screen,
   SymbolBar,
@@ -1176,6 +1178,17 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   // A test whose proctoring_config turns tab-switch detection off (open book) is not monitored
   // for leaving — so the window/fullscreen pair isn't logged either.
   const tabMonitored = !test?.proctoringConfig?.disableTabSwitch;
+
+  // Guided Access ended mid-test → block the test until it's back on (same as objective /
+  // subjective / curiosity). The guard reports it via onLockdownLost and clears it via
+  // onLockdownRestored; the KIOSK_DISABLED violation is already logged by ExamBanner.
+  // ⚠️ PLATFORM: iOS-only. Only GUIDED_ACCESS_OFF (iOS) is acted on — Android's UNPINNED /
+  // DEVICE_ADMIN_OFF are ignored here, so Android behaves exactly as before.
+  const [guidedAccessLost, setGuidedAccessLost] = useState(false);
+  const onLockdownLost = useCallback((reason: LockdownLostReason) => {
+    if (reason === 'GUIDED_ACCESS_OFF') setGuidedAccessLost(true);
+  }, []);
+  const onLockdownRestored = useCallback(() => setGuidedAccessLost(false), []);
   // "Full screen" on mobile is the kiosk lock (screen pinning / Guided Access) — it's what
   // actually holds the student in the app, so it's the only thing that can honestly be
   // reported as fullscreenEntered/Exited. A test that doesn't lock the app never reports them.
@@ -1363,8 +1376,10 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   useEffect(() => {
     if (session?.autoSubmitted) {
       if (timerRef.current) clearInterval(timerRef.current);
-      // The attempt ended itself — logged before we navigate away, same as the web.
-      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false });
+      // The attempt ended itself — logged before we navigate away, same as the web. The
+      // REASON goes in extra_details: this path and the faculty-end one below share the single
+      // `autoSubmitTriggered` code, so without it the log can't say which ended the attempt.
+      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false, detail: 'TIMER_EXPIRED' });
       codingAssessmentApi
         .updateTestSubmissionType(session.numericTestId, 'timeout_submission')
         .catch(() => {});
@@ -1403,7 +1418,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       if (timerRef.current) clearInterval(timerRef.current);
       // Faculty ended/force-submitted the attempt — the student didn't submit it, so it goes
       // into the proctor log as an automatic submission, like the timer path above.
-      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false });
+      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false, detail: 'FACULTY_ENDED' });
       showToast(message);
       codingAssessmentApi
         .updateTestSubmissionType(session?.numericTestId ?? 0, submissionType)
@@ -1919,8 +1934,19 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     <ExamSessionGuard
       examId={id}
       candidateId={String(session.numericTestId)}
-      config={{ disableKiosk: !test.proctoringConfig?.lockTab }}
+      config={{
+        disableKiosk: !test.proctoringConfig?.lockTab,
+        // OPEN BOOK only → start NO detection monitors (no AI-app/network/accessibility/voice/
+        // call-DND/Bluetooth-system/process/integrity/clipboard watching, and none of their native
+        // permission prompts: iOS Bluetooth, DND, phone-state). NOTE: this keys off the `open_book`
+        // MODE, NOT `!lockTab` like disableKiosk — a standard test can be unlocked yet still
+        // monitored, so it must keep its monitors. Screenshot-block applies regardless.
+        disableMonitoring: (test.proctoringConfig?.mode ?? '').toLowerCase() === 'open_book',
+        onLockdownLost,
+        onLockdownRestored,
+      }}
     >
+      <GuidedAccessExamMarker />
       <SafeAreaView style={testStyles.root} edges={['top', 'bottom']}>
         <ExamBanner
           testId={session.numericTestId}
@@ -2284,6 +2310,27 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
             </View>
           </Touchable>
         </Modal>
+        {/* LOCKDOWN LOST (iOS Guided Access) — blocking, no dismiss; clears itself via
+            onLockdownRestored. A plain absolute-fill overlay, never a native Modal (CLAUDE.md).
+            ⚠️ Like every JS overlay it sits BELOW an open native-Modal sheet on this screen —
+            it shows as soon as that sheet closes. */}
+        {guidedAccessLost ? (
+          <View style={testStyles.lockOverlay}>
+            <View style={testStyles.lockCard}>
+              <View style={testStyles.lockIcon}>
+                <Icon name="shield" size={22} color={T.danger} />
+              </View>
+              <Text style={testStyles.lockTitle}>Test lock removed</Text>
+              <Text style={testStyles.lockBody}>
+                Guided Access was turned off. Triple-click the side button and tap Start to turn it
+                back on — your test stays blocked until then. The timer keeps running.
+              </Text>
+              <View style={testStyles.lockGuide}>
+                <GuidedAccessGuide variant="start" />
+              </View>
+            </View>
+          </View>
+        ) : null}
       </SafeAreaView>
     </ExamSessionGuard>
   );
@@ -2319,6 +2366,42 @@ const bannerStyles = StyleSheet.create({
 
 const testStyles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
+  // Guided Access lost overlay (iOS) — mirrors curiosity's lockOverlay.
+  lockOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 60,
+    backgroundColor: 'rgba(20,18,16,0.92)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 28,
+  },
+  lockCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: T.surface,
+    borderRadius: 20,
+    padding: 22,
+    alignItems: 'center',
+  },
+  lockIcon: {
+    width: 54,
+    height: 54,
+    borderRadius: 16,
+    backgroundColor: T.dangerSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  lockTitle: { fontFamily: FONTS.serif, fontSize: 21, color: T.ink },
+  lockBody: {
+    fontFamily: FONTS.sans,
+    fontSize: 13,
+    color: T.muted,
+    lineHeight: 19,
+    textAlign: 'center',
+    marginTop: 8,
+  },
+  lockGuide: { alignSelf: 'stretch', marginTop: 14 },
   examTop: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -12,9 +12,9 @@
 // set Content-Type: multipart/form-data and let the native layer add the boundary
 // (do NOT hardcode a boundary here — that's only for the auth RSA string-builder).
 //
-// Per-endpoint timeouts: telemetry stays short (session 5s); file
-// uploads get a generous window since photos/PDFs over mobile data are slow
-// (per-Q submit 60s, bulk upload 120s). Everything else uses the client default (15s).
+// Per-endpoint timeouts: telemetry stays short (session 5s); file uploads get a window
+// scaled to the payload (uploadTimeoutMs: 120 s + 20 s/MB, max 600 s — mirrors web), since
+// photos/PDFs over mobile data are slow. Everything else uses the client default (15s).
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 
@@ -47,6 +47,12 @@ const deviceDetails = (): string =>
   `${Constants.deviceName ?? 'Device'}; ${Platform.OS} ${String(Platform.Version)}; EdwiselyStudent`;
 
 const FORM_HEADERS = { 'Content-Type': 'multipart/form-data' };
+
+/** Upload timeout scaled to the payload — mirrors web: 120 s floor + 20 s per MB, 600 s ceiling.
+ *  A fixed short timeout cancelled multi-MB uploads mid-flight on mobile data (the student saved,
+ *  the request died, nothing reached the server). Unknown sizes count as 0 → the 120 s floor. */
+const uploadTimeoutMs = (bytes: number): number =>
+  Math.min(600_000, 120_000 + Math.ceil(bytes / (1024 * 1024)) * 20_000);
 
 /** Guess a MIME type from a filename so the multipart part is well-formed. */
 const mimeOf = (name: string): string => {
@@ -154,10 +160,13 @@ export const subjectiveApi = {
       { headers: FORM_HEADERS, timeout: 5000 },
     ),
 
-  // 4. POST updateSubjectiveTimespent → time on a question (seconds). Fire-and-forget.
+  // 4. POST updateSubjectiveTimespent → seconds elapsed since the last call (a DELTA — the backend
+  //    accumulates). per_question: pass the question id (time accrues on that answer row).
+  //    one_go: pass `undefined` → question_id is OMITTED and time accrues on the submission, which
+  //    is what the server's countdown (timelimit − recorded) is computed from.
   updateTimeSpent: (
     questionnaireId: number,
-    questionId: number,
+    questionId: number | undefined,
     timetaken: number,
   ): Promise<unknown> =>
     api.post(
@@ -167,8 +176,9 @@ export const subjectiveApi = {
       { headers: FORM_HEADERS, skipAuthLogout: true },
     ),
 
-  // 6. POST submitSubjectiveTestQuestion → per-Q answer + optional files. 60s
-  //    (carries image/PDF uploads). 200 ok · 204 expired · 400 conflict.
+  // 6. POST submitSubjectiveTestQuestion → per-Q answer + optional files (timeout scaled to the
+  //    upload size). 200 ok · 204 expired · 400 conflict. The backend now keeps the filename the
+  //    student picked (no timestamp suffix) — uniqueness comes from the S3 path.
   submitQuestion: ({
     questionnaireId,
     questionId,
@@ -193,20 +203,23 @@ export const subjectiveApi = {
         keepUrls.forEach((url) => fd.append('existing_s3_urls', url));
       }
     }
+    // Timeout scaled to the NEW files being uploaded (kept URLs aren't re-uploaded).
+    const bytes = (files ?? []).reduce((n, f) => n + (f.sizeBytes ?? 0), 0);
     return submitOrExpired(() =>
       api.post('/questionnaireSubjective/submitSubjectiveTestQuestion', fd, {
         headers: FORM_HEADERS,
-        timeout: 60000,
+        timeout: uploadTimeoutMs(bytes),
       }),
     );
   },
 
-  // 7. POST uploadSubjectiveAnswerSheet → single combined file (bulk mode). 120s.
+  // 7. POST uploadSubjectiveAnswerSheet → single combined file (bulk mode). Timeout scaled to
+  //    the file size (one_go allows up to 25 MB).
   uploadAnswerSheet: ({ questionnaireId, file }: UploadSheetInput): Promise<unknown> =>
     api.post(
       '/questionnaireSubjective/uploadSubjectiveAnswerSheet',
       toForm({ questionnaire_id: questionnaireId }, [{ key: 'file', file }]),
-      { headers: FORM_HEADERS, timeout: 120000 },
+      { headers: FORM_HEADERS, timeout: uploadTimeoutMs(file.sizeBytes ?? 0) },
     ),
 
   // 8. POST submitSubjectiveTest → final submit. 200 ok · 204 already expired.
@@ -239,14 +252,24 @@ export const subjectiveApi = {
   //     linked to its canonical proctoring_events row via proctor_event_id (now REQUIRED —
   //     resolved from the getSubjectiveTest catalog by event_code, never hardcoded). The
   //     body returns cumulative counts (vs tab_switch_threshold).
+  //     `extraDetails` carries WHICH detection/reason this event was — the device-integrity
+  //     family all shares the single `warningIssued` code, so without it the server log can't
+  //     tell a VPN from an emulator. Always sent (empty when there's nothing to add) and
+  //     MATCHED server-side, so only canonical tokens go in it.
   recordProctorAction: (
     questionnaireId: number,
     action: ProctorAction,
     proctorEventId: number,
+    extraDetails = '',
   ): Promise<SubjectiveEnvelope<ProctorActionResult>> =>
     api.post<SubjectiveEnvelope<ProctorActionResult>>(
       '/questionnaireSubjective/recordProctorAction',
-      toForm({ questionnaire_id: questionnaireId, action, proctor_event_id: proctorEventId }),
+      toForm({
+        questionnaire_id: questionnaireId,
+        action,
+        proctor_event_id: proctorEventId,
+        extra_details: extraDetails,
+      }),
       // Background telemetry — a persistent 401 fails this call only; it must never run the
       // global logout seam and end the student's exam session.
       { headers: FORM_HEADERS, skipAuthLogout: true },

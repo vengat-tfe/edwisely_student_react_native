@@ -14,12 +14,13 @@ import {
   adaptListItem,
   adaptNominationMentor,
   adaptNominations,
-  adaptPendingInvite,
+  adaptPendingInvites,
   adaptPoolItem,
   adaptRejectedInvites,
   adaptStudents,
 } from '../data/adapters';
 import { isGroupP, mentorMode, prDerive } from '../data/projects';
+import { submitCheckpointMultipart, type UploadProgress } from '../services/multipartUpload';
 import { projectsApi } from '../services/projectsApi';
 import type { Classmate, FacultyDir, Mentor, MentorPoolItem, Project, ProjFile } from '../types';
 
@@ -67,7 +68,12 @@ export const useProjectsNeedCount = (): number => {
   return data.filter((p: Project) => prDerive(p) !== 'closed').length;
 };
 
-export const useProjectDetail = (id: string | null) => {
+export const useProjectDetail = (
+  id: string | null,
+  /** Poll this observer every N ms regardless of project type — the Submit screen uses it to
+   *  notice a faculty grade (or close) that lands while the student is on it. */
+  opts?: { pollMs?: number },
+) => {
   const profile = useAppSelector(selectAuthProfile);
   const uid = profile?.user_id ?? 0;
   return useQuery({
@@ -85,6 +91,7 @@ export const useProjectDetail = (id: string | null) => {
     // automatically when the screen unmounts or the app is backgrounded
     // (refetchIntervalInBackground is left at its default false).
     refetchInterval: (query) => {
+      if (opts?.pollMs) return opts.pollMs;
       const data = query.state.data;
       return data && isGroupP(data) ? GROUP_POLL_MS : false;
     },
@@ -97,7 +104,8 @@ export const useProjectDetail = (id: string | null) => {
       if (!raw)
         throw new ApiError({ kind: 'notFound', status: 404, messageKey: 'errors.notFound' });
       const p = adaptDetails(raw, uid);
-      p.pendingInvite = adaptPendingInvite(inv.received);
+      p.pendingInvites = adaptPendingInvites(inv.received);
+      p.pendingInvite = p.pendingInvites[0] ?? null;
       p.rejectedInvites = adaptRejectedInvites(inv.sent);
       // For an INDIVIDUAL Student-Sourced project the nomination history + current mentor
       // come from get_nominations (a group's arrive inline on group.mentor_nominations, so
@@ -152,9 +160,27 @@ export const useProjectActions = (projectId: string | null) => {
     (): Promise<unknown> =>
       Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })));
 
+  // Checkpoint submission — direct-to-S3 multipart (services/multipartUpload.ts). The legacy
+  // single-shot /submit_checkpoint streamed the file bytes through the backend and failed in
+  // production on slow networks (ClientDisconnected).
   const submit = useMutation({
-    mutationFn: (v: { checkpointId: string; title: string; abstract: string; files: ProjFile[] }) =>
-      projectsApi.submitCheckpoint({ projectId: pid(), ...v }),
+    mutationFn: (v: {
+      checkpointId: string;
+      title: string;
+      abstract: string;
+      files: ProjFile[];
+      onProgress?: UploadProgress;
+      onFinishing?: () => void;
+    }) =>
+      submitCheckpointMultipart({
+        projectId: pid(),
+        checkpointId: v.checkpointId,
+        title: v.title,
+        abstract: v.abstract,
+        files: v.files,
+        onProgress: v.onProgress,
+        onFinishing: v.onFinishing,
+      }),
     onSuccess: invalidate(kDetail, kList), // step state + list progress/marks
   });
   const createGroup = useMutation({
@@ -193,8 +219,12 @@ export const useProjectActions = (projectId: string | null) => {
     onSuccess: invalidate(kDetail, kPool),
   });
   const nominateMentor = useMutation({
-    mutationFn: (v: { mentorName: string; mentorEmail: string; contextNote: string }) =>
-      projectsApi.nominateMentor({ projectId: pid(), ...v }),
+    mutationFn: (v: {
+      mentorName: string;
+      mentorEmail: string;
+      contextNote: string;
+      collegeAccountId?: string;
+    }) => projectsApi.nominateMentor({ projectId: pid(), ...v }),
     // Optimistically show the requested mentor with a "Pending" badge immediately, so
     // the student never sees "No mentor yet" straight after sending a request (the
     // confirmation toast alone isn't a persistent indication). Mirrors the prototype's

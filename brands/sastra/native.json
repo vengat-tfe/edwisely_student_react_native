@@ -5,13 +5,13 @@
   "ios": {
     "bundleIdentifier": "com.sastra.collegestudent",
     "buildNumber": "1",
-    "version": "2.1",
+    "version": "2.4",
     "appStoreId": "6746397735"
   },
   "android": {
     "package": "sastra.collegestudent.edwisely.com",
-    "versionCode": 16,
-    "version": "2.1"
+    "versionCode": 19,
+    "version": "2.4"
   },
   "assets": {
     "icon": "./assets/icon.png",

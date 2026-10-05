@@ -52,6 +52,7 @@ __export(index_exports, {
   ViolationBanner: () => ViolationBanner,
   isDndAccessGranted: () => isDndAccessGranted,
   isGuidedAccessActive: () => isGuidedAccessActive,
+  onGuidedAccessChange: () => onGuidedAccessChange,
   requestCallScreeningRole: () => requestCallScreeningRole,
   requestDndAccess: () => requestDndAccess,
   requestExamAdmin: () => requestExamAdmin,
@@ -143,10 +144,23 @@ var SEVERITY_MAP = {
 
 // src/utils/ViolationEventBus.ts
 var _listenerCount = 0;
+var SUPPRESSED_VIOLATIONS = /* @__PURE__ */ new Set([
+  // Mobile hotspot. A shared connection is weak, circumstantial evidence (a smartwatch or a
+  // sibling's phone looks identical to a laptop being fed answers), it gates nothing, and the
+  // poll re-raises it every 3s for as long as it's on — so one student who left hotspot enabled
+  // generates a MEDIUM warning every few seconds for the whole exam. Not worth the noise.
+  // (It also never actually fired: WifiManager.isWifiApEnabled is hidden-API blocked for
+  // targetSdk 28+ and this app is minSdk 29 / targetSdk 36, while iOS hardcodes false. This
+  // entry is therefore also a guard rail — if that native method is ever "fixed", it still
+  // won't start spamming every student's log.)
+  "HOTSPOT_SHARING_DETECTED"
+]);
 var ViolationEventBus = class {
   constructor() {
     this.listeners = /* @__PURE__ */ new Map();
     this.violationLog = [];
+    /** Types already logged as suppressed, so the trace prints ONCE per type, not per poll. */
+    this.suppressedSeen = /* @__PURE__ */ new Set();
   }
   /**
    * Subscribe to all violation events. Returns an unsubscribe function.
@@ -158,6 +172,9 @@ var ViolationEventBus = class {
   }
   /**
    * Emit a new violation — called by guards when they detect something.
+   *
+   * A SUPPRESSED_VIOLATIONS type returns here without being logged or dispatched. The object is
+   * still built and returned so the signature is unchanged for any caller that uses it.
    */
   emit(type, description, metadata, overrideSeverity) {
     var _a;
@@ -169,6 +186,13 @@ var ViolationEventBus = class {
       description,
       metadata
     };
+    if (SUPPRESSED_VIOLATIONS.has(type)) {
+      if (!this.suppressedSeen.has(type)) {
+        this.suppressedSeen.add(type);
+        console.warn(`[ExamGuard] ${type} detected but SUPPRESSED (not reported): ${description}`);
+      }
+      return violation;
+    }
     this.violationLog.push(violation);
     this.listeners.forEach((listener) => {
       try {
@@ -184,6 +208,7 @@ var ViolationEventBus = class {
   }
   clearLog() {
     this.violationLog = [];
+    this.suppressedSeen.clear();
   }
   get criticalCount() {
     return this.violationLog.filter((v) => v.severity === "critical").length;
@@ -326,7 +351,7 @@ var AppMonitorGuard = class {
       if (!(ExamGuardNative == null ? void 0 : ExamGuardNative.getForegroundApp)) return;
       try {
         const packageName = await ExamGuardNative.getForegroundApp();
-        if (!packageName || packageName === "com.your.examapp") return;
+        if (!packageName) return;
         const allBlockedApps = [
           ...AI_APP_IDENTIFIERS.android,
           ...(_a = this.config.blockedApps) != null ? _a : []
@@ -341,7 +366,7 @@ var AppMonitorGuard = class {
             { packageName },
             "critical"
           );
-        } else if (packageName !== "com.your.examapp") {
+        } else {
           violationBus.emit(
             "SUSPICIOUS_APP_FOREGROUND",
             `Suspicious app detected: ${packageName}`,
@@ -1507,18 +1532,20 @@ function ExamSessionGuard({
       integrity: new IntegrityGuard(config)
     };
     guardsRef.current = guards;
-    guards.app.start();
     guards.screen.start();
-    guards.clipboard.start();
-    guards.network.start();
-    guards.devtools.start();
-    guards.accessibility.start();
-    guards.voiceAssistant.start();
-    guards.call.start();
-    guards.system.start();
     guards.kiosk.start();
-    guards.process.start();
-    guards.integrity.start();
+    if (!config.disableMonitoring) {
+      guards.app.start();
+      guards.clipboard.start();
+      guards.network.start();
+      guards.devtools.start();
+      guards.accessibility.start();
+      guards.voiceAssistant.start();
+      guards.call.start();
+      guards.system.start();
+      guards.process.start();
+      guards.integrity.start();
+    }
     return () => {
       guards.app.stop();
       guards.screen.stop();
@@ -1902,6 +1929,27 @@ function requestCallScreeningRole() {
   var _a;
   if (import_react_native17.Platform.OS === "android") {
     (_a = ExamGuardNative15 == null ? void 0 : ExamGuardNative15.requestCallScreeningRole) == null ? void 0 : _a.call(ExamGuardNative15);
+  }
+}
+function onGuidedAccessChange(listener) {
+  var _a;
+  if (import_react_native17.Platform.OS !== "ios" || !ExamGuardNative15) return () => {
+  };
+  try {
+    const emitter = new import_react_native17.NativeEventEmitter(ExamGuardNative15);
+    const sub = emitter.addListener(
+      "onGuidedAccessStatusChange",
+      (e) => listener(!!(e == null ? void 0 : e.active))
+    );
+    (_a = ExamGuardNative15.startGuidedAccessMonitor) == null ? void 0 : _a.call(ExamGuardNative15);
+    return () => {
+      var _a2;
+      sub.remove();
+      (_a2 = ExamGuardNative15.stopGuidedAccessMonitor) == null ? void 0 : _a2.call(ExamGuardNative15);
+    };
+  } catch (e) {
+    return () => {
+    };
   }
 }
 //# sourceMappingURL=index.js.map

@@ -8,8 +8,9 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 
-import { ApiError } from '@core/api';
-import { isOnline } from '@core/utils';
+import { ApiError, isOfflineError } from '@core/api';
+import { datadog } from '@core/datadog';
+import { isOnline, logger } from '@core/utils';
 
 import { objectiveApi } from '../services/objectiveApi';
 import type {
@@ -188,15 +189,41 @@ export const useObjectiveExam = (testId: number) => {
       reason?: string;
     }): Promise<ObjSubmitResponseDTO> =>
       objectiveApi.submitTest({ questionnaireId: testId, ...input }),
+    // Datadog custom actions — support/debug signal for exam submission outcomes. Fire-and-forget
+    // (the seam swallows); the screen still owns its own loader/alert UX via meta.silent above.
+    onSuccess: () => datadog.rum.addAction('assessment.submit_succeeded', { test_id: testId }),
+    onError: (e) => {
+      if (isOfflineError(e)) return; // offline is handled globally, not a real submit failure
+      datadog.rum.addAction('assessment.submit_failed', {
+        test_id: testId,
+        reason: e instanceof ApiError ? e.kind : String(e),
+      });
+    },
   });
 
   // Proctoring log (recordProctorAction). Best-effort telemetry: never surfaces an error and
   // never blocks the exam. `proctorEventId` MUST be resolved from the details catalog by the
-  // caller — a missing/invalid id would 400, so the caller skips instead.
+  // caller — a missing/invalid id would 400, so the caller skips instead. `extraDetails` is the
+  // canonical token saying WHICH detection/reason this was (see ObjProctorReport.detail).
+  //
+  // Both failure paths below are logged via logger.warn (NOT .info — only warn/error reach
+  // Datadog). They used to be silent, which is why a whole exam's proctoring could go missing
+  // with no trace: an offline moment drops events, and a rejected POST was swallowed whole.
   const recordProctor = useCallback(
-    (action: ObjProctorAction, proctorEventId: number): void => {
-      if (!isOnline()) return;
-      void objectiveApi.recordProctorAction(testId, action, proctorEventId).catch(() => {});
+    (action: ObjProctorAction, proctorEventId: number, extraDetails = ''): void => {
+      if (!isOnline()) {
+        logger.warn(
+          `[objective] proctor event dropped (offline): action=${action} id=${proctorEventId} detail=${extraDetails || '-'} test=${testId}`,
+        );
+        return;
+      }
+      void objectiveApi
+        .recordProctorAction(testId, action, proctorEventId, false, extraDetails)
+        .catch((e: unknown) => {
+          logger.warn(
+            `[objective] recordProctorAction failed: action=${action} id=${proctorEventId} detail=${extraDetails || '-'} test=${testId} — ${e instanceof Error ? e.message : String(e)}`,
+          );
+        });
     },
     [testId],
   );
