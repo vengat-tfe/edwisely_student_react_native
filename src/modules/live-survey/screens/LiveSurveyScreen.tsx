@@ -7,7 +7,7 @@
 //
 // Every <Text>/<TextInput> sets an explicit `fontFamily` — Android does not
 // inherit a default family, so nothing is left unset (see theme.ts FONTS).
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -18,10 +18,10 @@ import { Touchable } from '@core/components';
 import { useKeepScreenAwake } from '@core/hooks';
 import { ensureOnline, hideLoader, showAlert, showConfirm, showLoader } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
-import { QrScanner } from '@modules/live-interactive-teaching';
+import { ImageViewer, InlineImage, QrScanner, RichText } from '@modules/live-interactive-teaching';
 import { useAppSelector } from '@store/hooks';
 
-import { hasAnswer } from '../answers';
+import { hasAnswer, needsRichRender } from '../answers';
 import {
   Blink,
   Chip,
@@ -70,6 +70,61 @@ const parseCode = (raw: string): string => {
   return decodeURIComponent(fromUrl?.[1] ?? raw).trim();
 };
 
+// ── Rich question / option bodies (ISS_001) — the SAME renderer Live Interactive Teaching uses:
+// plain text stays a native <Text> in the survey's own style; HTML / tables / images render
+// natively, code + LaTeX via its stable-source WebView. memo'd so the 4×/s timer re-render never
+// re-parses (or reloads) a body. `onImage` must be a stable ref (a setState fn). ──
+const QuestionBody = memo(function QuestionBody({
+  html,
+  plain,
+  image,
+  onImage,
+}: {
+  html: string;
+  plain: string;
+  image?: string;
+  onImage: (uri: string) => void;
+}): JSX.Element {
+  return (
+    <View style={s.promptWrap}>
+      {needsRichRender(html) ? (
+        <RichText value={html} fontSize={17} onImagePress={onImage} />
+      ) : (
+        <Text style={s.prompt}>{plain}</Text>
+      )}
+      {image ? <InlineImage uri={image} height={200} onPress={() => onImage(image)} /> : null}
+    </View>
+  );
+});
+
+const OptionBody = memo(function OptionBody({
+  html,
+  plain,
+  image,
+  on,
+  onImage,
+}: {
+  html: string;
+  plain: string;
+  image?: string;
+  on: boolean;
+  onImage: (uri: string) => void;
+}): JSX.Element {
+  return (
+    <View style={s.optBody}>
+      {needsRichRender(html) ? (
+        // pointerless (default): the WebView/HTML ignores touches so the option row still selects.
+        <RichText value={html} fontSize={14.5} />
+      ) : (
+        <Text style={[s.optText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}>
+          {plain}
+        </Text>
+      )}
+      {image ? <InlineImage uri={image} height={140} onPress={() => onImage(image)} /> : null}
+    </View>
+  );
+});
+
 // ── The per-question answer input (its own component so the controls stay local
 // to the live body). Renders the right control for each of the nine kinds. ──
 function QuestionInput({
@@ -77,11 +132,13 @@ function QuestionInput({
   draft,
   setDraft,
   anonymous,
+  onImage,
 }: {
   q: SurveyQuestion;
   draft: SurveyAnswer;
   setDraft: (v: SurveyAnswer) => void;
   anonymous: boolean;
+  onImage: (uri: string) => void;
 }): JSX.Element | null {
   if (q.kind === 'mcq-single') {
     return (
@@ -104,9 +161,7 @@ function QuestionInput({
               <View style={[s.radioOuter, { borderColor: on ? tone.solid : T.line }]}>
                 {on ? <View style={[s.radioDot, { backgroundColor: tone.solid }]} /> : null}
               </View>
-              <Text style={[s.optText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}>
-                {o.label}
-              </Text>
+              <OptionBody html={o.html} plain={o.label} image={o.image} on={on} onImage={onImage} />
             </Touchable>
           );
         })}
@@ -144,9 +199,7 @@ function QuestionInput({
               >
                 {on ? <Icon.check size={13} color="#fff" /> : null}
               </View>
-              <Text style={[s.optText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}>
-                {o.label}
-              </Text>
+              <OptionBody html={o.html} plain={o.label} image={o.image} on={on} onImage={onImage} />
             </Touchable>
           );
         })}
@@ -297,8 +350,8 @@ function QuestionInput({
     const val = typeof draft === 'string' ? draft : '';
     return (
       <View style={s.wordWrap}>
+        {/* No autoFocus — the keyboard opens only when the student taps the field (ISS_005). */}
         <TextInput
-          autoFocus
           value={val}
           onChangeText={(t) => setDraft(t.replace(/\s.*/, ''))}
           maxLength={20}
@@ -316,7 +369,6 @@ function QuestionInput({
     return (
       <View>
         <TextInput
-          autoFocus
           value={val}
           onChangeText={setDraft}
           multiline
@@ -349,6 +401,13 @@ export function LiveSurveyScreen(): JSX.Element {
   const [scanning, setScanning] = useState(false);
   const [session, setSession] = useState<JoinedSurvey | null>(null);
   const live = useLiveSurvey(session, uid);
+  // Full-screen preview of a tapped question / option image. `setViewer` is a stable ref, so the
+  // memo'd rich bodies aren't re-rendered by it. Closed whenever the question changes.
+  const [viewer, setViewer] = useState<string | null>(null);
+  const currentQid = live.current?.id;
+  useEffect(() => {
+    setViewer(null);
+  }, [currentQid]);
 
   const join = async (raw: string): Promise<void> => {
     const value = parseCode(raw);
@@ -588,7 +647,6 @@ export function LiveSurveyScreen(): JSX.Element {
 
   // ── Lobby ──
   if (phase === 'lobby') {
-    const lastName = faculty.split(' ').slice(-1)[0];
     return (
       <View style={s.root}>
         <PhaseGradient from={tone.soft} stopAt={0.45} />
@@ -602,7 +660,10 @@ export function LiveSurveyScreen(): JSX.Element {
           </View>
           <Text style={s.bigSerif24}>You&apos;re in!</Text>
           <Text style={s.centerMuted}>
-            {session.name} · started by {faculty}. It&apos;ll begin the moment {lastName} starts.
+            {/* Full faculty name — the old last-word-only form read "…the moment AI starts" for
+                "Edwisely2001 AI" (ISS_012). */}
+            {session.name} · started by {faculty}. It&apos;ll begin as soon as {faculty} starts the
+            survey.
           </Text>
           <View style={s.chipRow}>
             {total > 0 ? (
@@ -648,8 +709,14 @@ export function LiveSurveyScreen(): JSX.Element {
   // Time ran out with nothing locked — web parity: the question stays on screen, closed, with a
   // "Time's up · no answer submitted" pill + the class results until the faculty moves on / ends.
   const timedOut = live.clock === 'timeout';
-  // Red in the last 5s and at 0:00 (also after time's up), like web.
+  // Red in the last 5s and once time is up, like web.
   const urgent = !getReady && timeLeft != null && timeLeft <= 5;
+  // The question's time has fully run out → the timer pill reads "Time's up", not a frozen 0:00
+  // (ISS_004).
+  const timeUp = live.timeUp;
+  // Nobody — not this student, not the class — has answered yet → a plain line, not an empty
+  // results box (ISS_006).
+  const noResponses = live.tally != null && live.tally.respondents === 0 && !hasAnswer(live.mine);
   const showResults = live.reveal === 'on-submit';
   const canSubmit = hasAnswer(live.draft) && !live.locked && live.clock === 'open';
   const pauseLeft = live.pauseLeft != null && live.pauseLeft > 0 ? live.pauseLeft : null;
@@ -667,9 +734,12 @@ export function LiveSurveyScreen(): JSX.Element {
   const nextLine =
     pauseLeft != null
       ? `Next question in ${mmss(pauseLeft)} · ${faculty} sets the pace`
-      : timeLeft != null && timeLeft > 0
-        ? `${last ? 'Wrapping up' : 'Next question'} in ${mmss(timeLeft)} · ${faculty} sets the pace`
-        : `Waiting for ${last ? 'the survey to end' : 'the next question'} · ${faculty} sets the pace`;
+      : !live.locked
+        ? // Closed without an answer — web's copy (ISS_002).
+          `${faculty} will ${last ? 'end the survey' : 'move to the next question'} shortly`
+        : timeLeft != null && timeLeft > 0
+          ? `${last ? 'Wrapping up' : 'Next question'} in ${mmss(timeLeft)} · ${faculty} sets the pace`
+          : `Waiting for ${last ? 'the survey to end' : 'the next question'} · ${faculty} sets the pace`;
   return (
     <View style={s.root}>
       <PageHeader
@@ -710,7 +780,7 @@ export function LiveSurveyScreen(): JSX.Element {
             >
               <Icon.clock size={13} color={urgent ? '#fff' : tone.solid} />
               <Text style={[s.timerText, { color: urgent ? '#fff' : tone.ink }]}>
-                {mmss(timeLeft)}
+                {timeUp ? 'Time’s up' : mmss(timeLeft)}
               </Text>
             </View>
           ) : null}
@@ -774,7 +844,7 @@ export function LiveSurveyScreen(): JSX.Element {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={s.liveBody}
         >
-          <Text style={s.prompt}>{q.prompt}</Text>
+          <QuestionBody html={q.promptHtml} plain={q.prompt} image={q.image} onImage={setViewer} />
 
           {!live.locked && !timedOut ? (
             <>
@@ -783,6 +853,7 @@ export function LiveSurveyScreen(): JSX.Element {
                 draft={live.draft}
                 setDraft={live.setDraft}
                 anonymous={anonymous}
+                onImage={setViewer}
               />
               <PrimaryButton
                 label="Submit answer"
@@ -799,17 +870,50 @@ export function LiveSurveyScreen(): JSX.Element {
             </>
           ) : (
             <View>
-              <View style={s.lockedPill}>
-                <Icon.check size={14} color={ST.success} />
-                <Text style={s.lockedPillText}>
-                  {!live.locked
-                    ? 'Time’s up · no answer submitted'
-                    : live.autoSubmitted
-                      ? 'Answer submitted automatically'
-                      : 'Answer locked in'}
-                </Text>
-              </View>
-              {showResults && live.tally ? (
+              {live.missed ? (
+                // Joined after this question had already closed — neutral, not "no answer" (ISS_007).
+                <View style={[s.lockedPill, s.missedPill]}>
+                  <Icon.clock size={14} color={T.muted} />
+                  <Text style={[s.lockedPillText, s.missedPillText]}>
+                    You joined after this question closed
+                  </Text>
+                </View>
+              ) : (
+                <View style={s.lockedPill}>
+                  <Icon.check size={14} color={ST.success} />
+                  <Text style={s.lockedPillText}>
+                    {!live.locked
+                      ? 'Time’s up · no answer submitted'
+                      : live.autoSubmitted
+                        ? 'Answer submitted automatically'
+                        : 'Answer locked in'}
+                  </Text>
+                </View>
+              )}
+              {live.missed ? (
+                <View style={s.hiddenCard}>
+                  <View style={s.hiddenIcon}>
+                    <Icon.clock size={20} color={T.mutedSoft} />
+                  </View>
+                  <Text style={s.hiddenTitle}>You missed this question</Text>
+                  <Text style={s.hiddenBody}>
+                    {last
+                      ? `It had already closed when you joined. ${faculty} will end the survey shortly.`
+                      : 'It had already closed when you joined. You can answer the next question as soon as it opens.'}
+                  </Text>
+                </View>
+              ) : !live.locked ? (
+                // Closed before this student answered → no class results, like web (ISS_002).
+                <View style={s.hiddenCard}>
+                  <View style={s.hiddenIcon}>
+                    <Icon.shield size={20} color={T.mutedSoft} />
+                  </View>
+                  <Text style={s.hiddenTitle}>
+                    Results are shown only for questions you answered
+                  </Text>
+                  <Text style={s.hiddenBody}>This question closed before you answered it.</Text>
+                </View>
+              ) : showResults && live.tally ? (
                 <View style={s.resultsCard}>
                   <View style={s.resultsHead}>
                     <Blink style={[s.resultsHeadDot, { backgroundColor: ST.danger }]}>
@@ -817,7 +921,11 @@ export function LiveSurveyScreen(): JSX.Element {
                     </Blink>
                     <Text style={s.resultsHeadText}>CLASS RESULTS · LIVE</Text>
                   </View>
-                  <SurveyResult q={q} mine={live.mine} tone={tone} tally={live.tally} />
+                  {noResponses ? (
+                    <Text style={s.noResponses}>No one has answered this question yet.</Text>
+                  ) : (
+                    <SurveyResult q={q} mine={live.mine} tone={tone} tally={live.tally} />
+                  )}
                 </View>
               ) : (
                 <View style={s.hiddenCard}>
@@ -826,8 +934,8 @@ export function LiveSurveyScreen(): JSX.Element {
                   </View>
                   <Text style={s.hiddenTitle}>Results are hidden for this one</Text>
                   <Text style={s.hiddenBody}>
-                    {faculty} will share the responses with the class.
-                    {live.locked ? ' Your answer was still counted.' : ''}
+                    {faculty} will share the responses with the class. Your answer was still
+                    counted.
                   </Text>
                 </View>
               )}
@@ -841,6 +949,9 @@ export function LiveSurveyScreen(): JSX.Element {
           )}
         </KeyboardAwareScrollView>
       )}
+
+      {/* Root-level absolute overlay (not a native Modal) for a tapped question / option image. */}
+      {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
     </View>
   );
 }
@@ -1012,13 +1123,14 @@ const s = StyleSheet.create({
 
   // Live body
   liveBody: { paddingHorizontal: 16, paddingTop: 24, paddingBottom: 36 },
+  // Plain and rich prompts share this wrapper's spacing (the rich body + an inline image stack).
+  promptWrap: { gap: 12, marginBottom: 22 },
   prompt: {
     fontFamily: FONTS.sansBold,
     fontSize: 21,
     color: T.ink,
     lineHeight: 28,
     letterSpacing: -0.2,
-    marginBottom: 22,
   },
 
   // Options (mcq-single / multi)
@@ -1033,6 +1145,8 @@ const s = StyleSheet.create({
     borderWidth: 1.5,
   },
   optText: { fontSize: 14.5, color: T.ink, flexShrink: 1 },
+  // Takes the rest of the row so a rich body (code / table / LaTeX) gets a real width.
+  optBody: { flex: 1, minWidth: 0, gap: 8 },
   radioOuter: {
     width: 21,
     height: 21,
@@ -1191,6 +1305,8 @@ const s = StyleSheet.create({
     marginBottom: 18,
   },
   lockedPillText: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: ST.success },
+  missedPill: { backgroundColor: T.surfaceAlt },
+  missedPillText: { color: T.muted },
   resultsCard: {
     backgroundColor: T.surface,
     borderWidth: 1,
@@ -1199,6 +1315,7 @@ const s = StyleSheet.create({
     padding: 18,
   },
   resultsHead: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 14 },
+  noResponses: { fontFamily: FONTS.sans, fontSize: 13, color: T.muted, lineHeight: 19 },
   resultsHeadDot: { width: 6, height: 6, borderRadius: 3 },
   resultsHeadText: {
     fontFamily: FONTS.monoBold,
@@ -1226,7 +1343,13 @@ const s = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 12,
   },
-  hiddenTitle: { fontFamily: FONTS.sansSemibold, fontSize: 14.5, color: T.ink },
+  // Centred like the body below it (a two-line title used to sit left-aligned).
+  hiddenTitle: {
+    fontFamily: FONTS.sansSemibold,
+    fontSize: 14.5,
+    color: T.ink,
+    textAlign: 'center',
+  },
   hiddenBody: {
     fontFamily: FONTS.sans,
     fontSize: 12.5,

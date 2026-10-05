@@ -17,9 +17,10 @@ import Svg, { Circle, Defs, LinearGradient, Polygon, Rect, Stop } from 'react-na
 
 import { ErrorState, Loader, Touchable } from '@core/components';
 import { selectAuthProfile } from '@modules/auth';
+import { RichText } from '@modules/live-interactive-teaching';
 import { useAppSelector } from '@store/hooks';
 
-import { decodeDoc, hasAnswer, toResultView, type ResultView } from '../answers';
+import { decodeDoc, hasAnswer, needsRichRender, toResultView, type ResultView } from '../answers';
 import { SurveyResult } from '../components';
 import { Icon } from '../Icons';
 import { useLiveSurveyResult } from '../hooks/useLiveSurveyResult';
@@ -232,10 +233,32 @@ function Tabs({
 
 /* ── Per-question review card ── */
 
+/** A review card's question text — rendered rich (code / LaTeX / tables / images) when authored
+ *  that way, with the same renderer as the live screen; plain text otherwise. */
+function QuestionTitle({
+  html,
+  plain,
+  index,
+}: {
+  html: string;
+  plain: string;
+  index: number;
+}): JSX.Element {
+  return needsRichRender(html) ? (
+    <View style={s.revQText}>
+      <RichText value={html} fontSize={12.5} />
+    </View>
+  ) : (
+    <Text style={[s.revQ, s.revQText]}>{plain || `Question ${index + 1}`}</Text>
+  );
+}
+
 /** The answer choices a question offers, with this student's picks and the class share. */
 interface Choice {
   key: string | number;
   label: string;
+  /** MCQ option body as authored (rendered rich when it carries code / LaTeX / tables / images) */
+  html?: string;
   mine: boolean;
   /** class share, 0–100 */
   pct: number;
@@ -255,6 +278,7 @@ const choicesOf = (v: ResultView): Choice[] | null => {
       return q.options.map((o, i) => ({
         key: o.id,
         label: o.label,
+        html: o.html,
         mine: isMine(i),
         pct: pctOf(at(i), total),
       }));
@@ -353,7 +377,8 @@ function ClassReviewCard({ v, index }: { v: ResultView; index: number }): JSX.El
   const accent = answered ? tone.solid : T.mutedSoft;
   const { question: q } = v;
   return (
-    <View style={[s.revCard, { borderLeftColor: accent }]}>
+    <View style={s.revCard}>
+      <View style={[s.revRail, { backgroundColor: accent }]} />
       <View style={s.revHead}>
         <View style={[s.revBadge, { backgroundColor: answered ? tone.soft : T.surfaceAlt }]}>
           {answered ? <Icon.check size={13} color={tone.solid} /> : <View style={s.revDash} />}
@@ -361,7 +386,7 @@ function ClassReviewCard({ v, index }: { v: ResultView; index: number }): JSX.El
         <View style={s.revBody}>
           <View style={s.revQRow}>
             <Text style={s.revQNum}>{index + 1}.</Text>
-            <Text style={[s.revQ, s.revQText]}>{q.prompt || `Question ${index + 1}`}</Text>
+            <QuestionTitle html={q.promptHtml} plain={q.prompt} index={index} />
           </View>
           {!answered ? <Text style={s.notAnswered}>You didn&apos;t answer this one</Text> : null}
           <View style={s.classBody}>
@@ -414,7 +439,8 @@ function ReviewCard({
   }
 
   return (
-    <View style={[s.revCard, { borderLeftColor: accent }]}>
+    <View style={s.revCard}>
+      <View style={[s.revRail, { backgroundColor: accent }]} />
       <View style={s.revHead}>
         <View style={[s.revBadge, { backgroundColor: answered ? tone.soft : T.surfaceAlt }]}>
           {answered ? <Icon.check size={13} color={tone.solid} /> : <View style={s.revDash} />}
@@ -422,7 +448,7 @@ function ReviewCard({
         <View style={s.revBody}>
           <View style={s.revQRow}>
             <Text style={s.revQNum}>{index + 1}.</Text>
-            <Text style={[s.revQ, s.revQText]}>{q.prompt || `Question ${index + 1}`}</Text>
+            <QuestionTitle html={q.promptHtml} plain={q.prompt} index={index} />
           </View>
           <Text style={[s.revAns, { color: accent }]}>
             Your answer: <Text style={s.revAnsStrong}>{answerLabel(v)}</Text>
@@ -442,7 +468,13 @@ function ReviewCard({
                   ]}
                 >
                   <Text style={s.revOptLetter}>{letter(ci)}.</Text>
-                  <Text style={s.revOptText}>{c.label}</Text>
+                  {c.html && needsRichRender(c.html) ? (
+                    <View style={s.revOptRich}>
+                      <RichText value={c.html} fontSize={12} />
+                    </View>
+                  ) : (
+                    <Text style={s.revOptText}>{c.label}</Text>
+                  )}
                   {c.mine ? (
                     <Text style={[s.revOptTag, { color: tone.ink }]}>Your answer</Text>
                   ) : null}
@@ -747,15 +779,20 @@ const s = StyleSheet.create({
 
   // questions
   revList: { gap: 9 },
+  // The answered/skipped colour rail is its own absolutely-positioned View, not a coloured
+  // `borderLeft`: Android drops a per-side border colour on a rounded card, so the rail never
+  // showed there (ISS_011). overflow:hidden clips it to the card's rounded corners on both platforms.
   revCard: {
     backgroundColor: T.surface,
     borderWidth: 1,
     borderColor: T.line,
-    borderLeftWidth: 3,
     borderRadius: 12,
+    overflow: 'hidden',
     paddingVertical: 12,
-    paddingHorizontal: 14,
+    paddingLeft: 16,
+    paddingRight: 14,
   },
+  revRail: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3 },
   revHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
   revBody: { flex: 1, minWidth: 0 },
   revBadge: {
@@ -785,6 +822,7 @@ const s = StyleSheet.create({
   revOptPlain: { borderColor: T.line, backgroundColor: T.surface },
   revOptLetter: { fontFamily: FONTS.monoBold, fontSize: 11, color: T.muted },
   revOptText: { flex: 1, fontFamily: FONTS.sans, fontSize: 12, color: T.ink, lineHeight: 17 },
+  revOptRich: { flex: 1, minWidth: 0 },
   revOptTag: { fontFamily: FONTS.sansBold, fontSize: 10, letterSpacing: 0.2 },
   revOptPct: {
     fontFamily: FONTS.monoBold,

@@ -23,8 +23,12 @@ export interface SurveyWord {
 
 export interface SurveyOption {
   id: number;
-  /** plain text — MCQ option HTML is flattened for the single-line option row */
+  /** plain text (HTML flattened) — for answer labels, accessibility and plain rows */
   label: string;
+  /** the faculty-authored option body as-is (HTML / code / LaTeX / tables / images) */
+  html: string;
+  /** standalone option image URL, when the option carries one */
+  image?: string;
 }
 
 export interface SurveyQuestion {
@@ -32,7 +36,12 @@ export interface SurveyQuestion {
   kind: SurveyKind;
   /** 1-based position; `metadata/info.current_question` indexes against this */
   order: number;
+  /** plain text (HTML flattened) */
   prompt: string;
+  /** the faculty-authored question body as-is (HTML / code / LaTeX / tables / images) */
+  promptHtml: string;
+  /** standalone question image URL, when the question carries one */
+  image?: string;
   options: SurveyOption[];
   /** rating-5 end labels */
   labelMin?: string;

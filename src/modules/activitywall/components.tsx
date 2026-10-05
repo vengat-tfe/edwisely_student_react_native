@@ -469,6 +469,12 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
         : end
           ? `${endWord} ${dayLabel(end)} · ${timeLabel(end)}`
           : null;
+  // A Live Survey (10) this student already submitted reads "View Results" — so no pulsing
+  // "Open now" next to it (ISS_010); just the neutral window.
+  if (a.status === 'ongoing' && a.featureId === 10 && a.submitted) {
+    const span = range('Started', 'Ends');
+    return span ? { text: span, fg: T.muted, bg: T.surfaceAlt, label: '' } : null;
+  }
   if (a.status === 'ongoing') {
     return {
       text: range('Started', 'Ends') ?? 'Open now',

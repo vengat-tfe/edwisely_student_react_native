@@ -65,6 +65,11 @@ export const useLiveSurvey = (session: JoinedSurvey | null, uid: number) => {
   const [isSubmitted, setIsSubmitted] = useState(false);
   // This question's OWN answering timer reached 0 (vs closed early by the faculty / untimed).
   const [timedOut, setTimedOut] = useState(false);
+  // The student joined AFTER this question had already closed — they were never shown it, so
+  // it's "missed", not "time's up · no answer" (ISS_007). Cleared if an extension reopens it.
+  const [missed, setMissed] = useState(false);
+  const missedRef = useRef(false);
+  missedRef.current = missed;
   // The answer was locked in by the timer, not a manual Submit.
   const [autoSubmitted, setAutoSubmitted] = useState(false);
   // A prior-answer restore is in flight — the expiry effect waits so it can't record an empty
@@ -164,8 +169,12 @@ export const useLiveSurvey = (session: JoinedSurvey | null, uid: number) => {
       setRestorePending(q.id != null);
       const r0 = computeRemaining(q);
       setRemainingSec(r0);
-      // Loaded already expired (joined after its time was up) → the timer IS why it's closed.
-      setTimedOut(r0 != null && r0 <= 0);
+      // Loaded already expired (joined after its time was up) → the timer IS why it's closed, and
+      // this student missed it (never saw it open).
+      const closedOnArrival = r0 != null && r0 <= 0;
+      setTimedOut(closedOnArrival);
+      setMissed(closedOnArrival);
+      missedRef.current = closedOnArrival;
       qUnsubRef.current?.();
       qUnsubRef.current = null;
       if (!sid || q.id == null) {
@@ -181,8 +190,10 @@ export const useLiveSurvey = (session: JoinedSurvey | null, uid: number) => {
         setLiveQ(merged);
         const rf = computeRemaining(merged);
         setRemainingSec(rf);
-        // An extension can put seconds back on the clock → no longer timed out.
+        // An extension can put seconds back on the clock → no longer timed out (nor missed: the
+        // student can answer it now).
         setTimedOut(rf != null && rf <= 0);
+        if (rf == null || rf > 0) setMissed(false);
       });
       // Restore a prior REAL answer (rejoin) so it's never served blank or answered twice. A skip
       // record (nothing picked) doesn't count as answered.
@@ -349,7 +360,9 @@ export const useLiveSurvey = (session: JoinedSurvey | null, uid: number) => {
     if (hasAnswer(draftRef.current)) {
       setAutoSubmitted(true);
       submitRef.current(true);
-    } else {
+    } else if (!missedRef.current) {
+      // Record the skip — but only for a question this student was actually present for. A
+      // question that had closed before they joined gets no record at all (they missed it).
       timeoutRef.current();
     }
   }, [remainingSec, completed, restorePending, clockError]);
@@ -516,9 +529,13 @@ export const useLiveSurvey = (session: JoinedSurvey | null, uid: number) => {
     /** seconds shown on the clock (null = untimed): a 60s question reads 0:59 → 0:00; keeps
      *  ticking after submit. The question closes when the underlying remaining hits 0. */
     timeLeft: remainingSec == null ? null : Math.max(0, remainingSec - 1),
+    /** the question's full timelimit has elapsed (the clock shows "Time's up", not 0:00) */
+    timeUp: remainingSec === 0,
     getReadyLeft,
     pauseLeft,
     timedOut,
+    /** joined after this question had already closed (never shown it open) */
+    missed: missed && !isSubmitted,
     autoSubmitted,
     clockError,
     recheckClock,

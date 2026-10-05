@@ -48,6 +48,22 @@ export const plainText = (html: string | null | undefined): string =>
     .replace(/\n\s*\n+/g, '\n')
     .trim();
 
+/**
+ * Does this authored body need the rich renderer? Faculty text always arrives wrapped in
+ * `<p>`/`<div>`/`<br>`/`<span>` even when it's just words — that must stay in the survey's own
+ * (bold prompt) text style. Only real content plain text can't show goes rich: code, LaTeX,
+ * images, tables, lists, inline formatting (bold/italic/sub/sup/…).
+ */
+export const needsRichRender = (html: string | null | undefined): boolean => {
+  const s = html ?? '';
+  if (/\$[^$]+\$|\\\(|\\\[|data-latex|katex/i.test(s)) return true; // LaTeX
+  // Strip the structural wrappers + entities; any tag left is real formatting / media / code.
+  const rest = s
+    .replace(/<\/?(p|div|span|br)\b[^>]*>/gi, '')
+    .replace(/&(?:nbsp|amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/gi, '');
+  return /<\/?[a-z][a-z0-9]*\b[^>]*>/i.test(rest);
+};
+
 /** Firestore question doc → screen model. Unknown kinds are dropped. */
 export const toQuestion = (d: SurveyQuestionDoc): SurveyQuestion | null => {
   const kind = KINDS.find((k) => k === d.kind);
@@ -57,9 +73,18 @@ export const toQuestion = (d: SurveyQuestionDoc): SurveyQuestion | null => {
     kind,
     order: d.order ?? 0,
     prompt: plainText(d.name),
+    // Raw body kept alongside the flattened text so the screens can render code / LaTeX /
+    // tables / images exactly as authored (same renderer as Live Interactive Teaching).
+    promptHtml: d.name ?? '',
+    image: d.question_image || undefined,
     options: (d.options ?? [])
-      .filter((o): o is { id: number; name?: string } => o.id != null)
-      .map((o) => ({ id: o.id, label: plainText(o.name) })),
+      .filter((o): o is { id: number; name?: string; option_image?: string } => o.id != null)
+      .map((o) => ({
+        id: o.id,
+        label: plainText(o.name),
+        html: o.name ?? '',
+        image: o.option_image || undefined,
+      })),
     labelMin: d.config?.labelMin || undefined,
     labelMax: d.config?.labelMax || undefined,
     placeholder: d.config?.placeholder || undefined,

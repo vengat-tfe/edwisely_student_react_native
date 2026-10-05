@@ -17,3 +17,6 @@ export default liveInteractiveTeachingModule;
 
 export type { LiveInteractiveTeachingStackParamList } from './types';
 export { QrScanner } from './QrScanner';
+// The live question renderer (HTML / tables / images / code / LaTeX) — reused by Live Survey so
+// both live flows render faculty-authored questions and options identically.
+export { ImageViewer, InlineImage, isRichContent, RichText } from './RichContent';

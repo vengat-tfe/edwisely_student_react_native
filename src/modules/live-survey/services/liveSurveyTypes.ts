@@ -64,7 +64,9 @@ export interface SurveyQuestionDoc {
   default_timelimit?: number;
   is_paused?: boolean;
   paused_at?: unknown;
-  options?: { id?: number; name?: string }[];
+  options?: { id?: number; name?: string; option_image?: string }[];
+  /** standalone question image (same field the live-assessment tree uses) */
+  question_image?: string;
   config?: { labelMin?: string; labelMax?: string; maxWords?: number; placeholder?: string };
 }
 

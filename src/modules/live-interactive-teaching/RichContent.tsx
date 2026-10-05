@@ -350,7 +350,12 @@ const buildHtml = (
 <body>
   <div id="c">${sanitize(value)}</div>
   <script>
-    function post(){try{window.ReactNativeWebView.postMessage(String(document.body.scrollHeight));}catch(e){}}
+    // Height to report = the larger of the body's scroll height and the content box's real bottom
+    // edge (rounded UP). scrollHeight alone rounds down and can miss a formula's descent (a fraction's
+    // denominator), which clipped the bottom of the last line of math.
+    function measure(){var c=document.getElementById('c');var b=c?Math.ceil(c.getBoundingClientRect().bottom):0;return Math.max(document.body.scrollHeight,b);}
+    var lastH=0;
+    function post(){try{var h=measure();if(h!==lastH){lastH=h;window.ReactNativeWebView.postMessage(String(h));}}catch(e){}}
     // Shrink any INLINE formula wider than the content to fit (so the whole thing shows instead of
     // clipping off the right edge). Reducing the KaTeX font-size reflows it proportionally smaller
     // in width AND height (no fixed-height wrapper, so nothing clips vertically). Idempotent +
@@ -389,6 +394,10 @@ const buildHtml = (
       if(document.fonts&&document.fonts.ready){try{document.fonts.ready.then(fp);}catch(e){}}
       setTimeout(fp,250);setTimeout(fp,700);
       window.addEventListener('resize',fp);
+      // Re-measure whenever the content actually changes size — KaTeX's web fonts and images often
+      // land AFTER the fixed 250/700ms passes above, growing the content after the last measurement,
+      // so the auto-height WebView stayed short and clipped the bottom (e.g. a fraction's "dx").
+      if(window.ResizeObserver){try{new ResizeObserver(function(){post();}).observe(c);}catch(e){}}
     }
     window.addEventListener('load',go);
   </script>

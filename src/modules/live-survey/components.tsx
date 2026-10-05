@@ -8,8 +8,9 @@ import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { useState } from 'react';
 
 import { Touchable } from '@core/components';
+import { RichText } from '@modules/live-interactive-teaching';
 
-import { hasAnswer } from './answers';
+import { hasAnswer, needsRichRender } from './answers';
 import { Icon } from './Icons';
 import { SV_EMOJI, SV_LIKERT } from './scales';
 import type { SurveyAnswer, SurveyQuestion, SurveyTally, SurveyWord } from './types';
@@ -277,13 +278,26 @@ export function SurveyResult({
   // treats a missing bucket as 0.
   const at = (arr: number[], i: number): number => arr[i] ?? 0;
 
-  const row = (label: string, count: number, hot: boolean, key: string | number): JSX.Element => {
+  const row = (
+    label: string,
+    count: number,
+    hot: boolean,
+    key: string | number,
+    /** the option's authored body — rendered rich (code / LaTeX / table / image) when it is */
+    html?: string,
+  ): JSX.Element => {
     const pct = Math.round((count / total) * 100);
     return (
       <View key={key} style={styles.resRow}>
         <View style={styles.resRowTop}>
           <View style={styles.resLabelWrap}>
-            <Text style={[styles.resLabel, hot ? styles.resLabelHot : null]}>{label}</Text>
+            {html && needsRichRender(html) ? (
+              <View style={styles.resLabelRich}>
+                <RichText value={html} fontSize={12.5} />
+              </View>
+            ) : (
+              <Text style={[styles.resLabel, hot ? styles.resLabelHot : null]}>{label}</Text>
+            )}
             {hot ? (
               <Text style={[styles.youTag, { color: tone.ink, backgroundColor: tone.soft }]}>
                 YOU
@@ -302,7 +316,7 @@ export function SurveyResult({
       <View>
         {q.options.map((o, i) => {
           const sel = Array.isArray(mine) ? mine.includes(i) : mine === i;
-          return row(o.label, at(dist, i) + (sel ? 1 : 0), sel, o.id);
+          return row(o.label, at(dist, i) + (sel ? 1 : 0), sel, o.id, o.html);
         })}
       </View>
     );
@@ -513,7 +527,9 @@ const styles = StyleSheet.create({
     marginBottom: 4,
     gap: 8,
   },
-  resLabelWrap: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
+  resLabelWrap: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  // A rich option label (code / table / LaTeX) needs a real width to lay out in the row.
+  resLabelRich: { flex: 1, minWidth: 0 },
   resLabel: { fontFamily: FONTS.sansMedium, fontSize: 12.5, color: T.ink },
   resLabelHot: { fontFamily: FONTS.sansBold },
   youTag: {
