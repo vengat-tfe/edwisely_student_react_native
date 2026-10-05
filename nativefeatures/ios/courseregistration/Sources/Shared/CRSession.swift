@@ -25,6 +25,7 @@
 //
 
 import Foundation
+import NativeFeaturesCommon
 
 @objc public final class CRSession: NSObject {
 

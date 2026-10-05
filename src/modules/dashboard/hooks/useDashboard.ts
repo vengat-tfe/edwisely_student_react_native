@@ -36,11 +36,14 @@ export const dashboardKeys = {
 export const useDashboardLayout = (): UseQueryResult<DashboardOrder> =>
   useQuery({ queryKey: dashboardKeys.layout, queryFn: dashboardApi.getLayout });
 
-// One query per section — each streams in independently. `enabled` gates the fetch so we only
-// hit sections the layout contains (avoids the "Section X does not exist in this layout" 400);
-// `stats` is pinned → always on.
-export const useStats = (): UseQueryResult<StatsData> =>
-  useQuery({ queryKey: dashboardKeys.section('stats'), queryFn: dashboardApi.getStats });
+// One query per section. `enabled` gates the fetch so we only hit sections the layout contains
+// (avoids the "Section X not visible in your layout" error) AND so every section's queryFn fires
+// in the SAME tick once the layout settles — that's what lets the getDashboardSectionV2 coalescer
+// (dashboardRemote) merge them into one combined request.
+// `stats` is always allowed, but it's gated on the layout too so it joins that combined call
+// rather than firing its own early request (pass `!layoutQ.isPending`).
+export const useStats = (enabled: boolean): UseQueryResult<StatsData> =>
+  useQuery({ queryKey: dashboardKeys.section('stats'), queryFn: dashboardApi.getStats, enabled });
 export const useLive = (enabled: boolean): UseQueryResult<LiveActivity | null> =>
   useQuery({
     queryKey: dashboardKeys.section('live_activity'),
@@ -186,5 +189,14 @@ export const usePeers = (enabled: boolean): UseQueryResult<Peer[]> =>
   useQuery({
     queryKey: dashboardKeys.section('around_you'),
     queryFn: dashboardApi.getPeers,
+    enabled,
+  });
+// wellness_checkin — fetched so it joins the combined getDashboardSectionV2 call whenever it's in
+// the user_layout, but the section stays in HIDDEN_SECTIONS (not rendered). The payload is cached,
+// ready for the day it's un-hidden (render-only change then — no API work).
+export const useWellness = (enabled: boolean): UseQueryResult<Record<string, unknown> | null> =>
+  useQuery({
+    queryKey: dashboardKeys.section('wellness_checkin'),
+    queryFn: dashboardApi.getWellness,
     enabled,
   });

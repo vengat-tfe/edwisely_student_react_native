@@ -289,6 +289,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // app's Images.xcassets and registers its fonts. iOS-only; Android is not ported.
       // See nativefeatures/README.md and plugins/withNativeFeatures.js.
       './plugins/withNativeFeatures',
+      // Jetifier: the feedback feature's star-rating widget (simpleratingbar) is a pre-AndroidX lib
+      // that drags in com.android.support:*; Jetifier rewrites it to androidx so it stops clashing
+      // with the app's AndroidX. Must be a plugin so it survives prebuild. See withEnableJetifier.js.
+      './plugins/withEnableJetifier',
       // Per-platform marketing version: Expo's top-level `version` is shared across iOS + Android,
       // so this overrides each platform independently on prebuild (iOS CFBundleShortVersionString /
       // Android build.gradle versionName) from native.ios.version / native.android.version.

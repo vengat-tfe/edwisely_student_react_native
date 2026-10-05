@@ -14,6 +14,7 @@
 //
 
 import UIKit
+import NativeFeaturesCommon
 
 // MARK: - Alert strings
 
@@ -32,19 +33,10 @@ let fontPoppinsRegular = "Poppins-Regular"
 let fontPoppinsMedium = "Poppins-Medium"
 let fontPoppinsSemiBold = "Poppins-SemiBold"
 
-/// Used by Utils.showToast. The iOS app used Raleway-Medium, which this feature does
-/// NOT ship a file for — fall back to Poppins so the toast never renders in the
-/// system font by accident.
-let fontRailwayMedium = fontPoppinsMedium
-
 // MARK: - Colours
 
-/// Brand-driven at runtime (RN pushes it via the bridge) instead of the iOS app's
-/// hardcoded per-target value, so alert tints follow the active college.
-var appPrimaryColor: String { CRConfig.shared.primaryColorHex }
-
-/// Toast background. Matches the legacy app's value.
-let appSecondColor = "#EC938C"
+// `appPrimaryColor` (alert tint) and the toast colour/font now live in
+// NativeFeaturesCommon's NFConfig — the alerts and toast that read them are shared.
 
 /// The course-registration header colour, used for the status-bar fill on every
 /// screen (`Utils.setStatusBarBackgroundColor`). Hardcoded in the legacy VCs as
@@ -60,8 +52,12 @@ let crHeaderColor = "#5D65FF"
     private override init() { super.init() }
 
     /// Hex, e.g. "#5D65FF". Tints the native alert buttons so they match the active
-    /// brand rather than the legacy app's hardcoded colour.
-    @objc public var primaryColorHex: String = crHeaderColor
+    /// brand rather than the legacy app's hardcoded colour. Forwards to the shared
+    /// NFConfig, because the alerts that read it live in NativeFeaturesCommon.
+    @objc public var primaryColorHex: String {
+        get { NFConfig.shared.primaryColorHex }
+        set { NFConfig.shared.primaryColorHex = newValue }
+    }
 
     /// The Lambda stage segment — "test" | "prod" | "vapt". The legacy app had this as
     /// the compile-time global `lamdaUrl`; RN owns it now (env.environment.appEnvironment)

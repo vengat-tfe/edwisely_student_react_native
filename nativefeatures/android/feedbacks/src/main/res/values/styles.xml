@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="MyRatingBar" parent="@android:style/Widget.DeviceDefault.RatingBar.Indicator">
+        <item name="android:minHeight">30dp</item>
+        <item name="android:maxHeight">30dp</item>
+        <item name="android:isIndicator">false</item>
+    </style>
+
+    <!-- Slimmed: drops the host app's custom textAppearance/backgroundTint to avoid extra deps. -->
+    <style name="Widget.App.Tooltip" parent="Widget.MaterialComponents.Tooltip" />
+
+    <!-- Uniquely-named flow theme declared per-activity in the library manifest. -->
+    <style name="CustomFeedbackFlowTheme" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">@color/feedback_accent</item>
+        <item name="colorPrimaryVariant">@color/feedback_primary_dark</item>
+        <item name="colorOnPrimary">@color/white</item>
+        <item name="colorSecondary">@color/feedback_accent</item>
+        <item name="colorOnSecondary">@color/white</item>
+        <!-- These are legacy (non-edge-to-edge) screens. On Android 15 (targetSdk 35) edge-to-edge
+             is enforced and Window.setStatusBarColor() is ignored; opt out here (scoped to the
+             feedback flow only, NOT the RN app) so BaseActivity.applyStatusBarColor() can tint the
+             status bar with the app's primary colour. -->
+        <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:targetApi="35">true</item>
+    </style>
+</resources>

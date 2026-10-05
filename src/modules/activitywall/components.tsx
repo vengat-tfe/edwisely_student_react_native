@@ -20,6 +20,7 @@ import DateTimePicker, { type DateTimePickerEvent } from '@react-native-communit
 
 import { Touchable } from '@core/components';
 import { ensureOnline } from '@core/utils';
+import { FEEDBACK_FEATURE_IDS } from '@modules/feedbacks';
 
 import { Icon, type IconName } from './Icons';
 import type { FacultyItem, StatusPillKey } from './types';
@@ -496,7 +497,8 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
     }
     // Other assessments — WHEN it started/closed, plus the score once graded AND released.
     const pct = a.graded && a.resultsReleased ? a.scorePercentage : null;
-    const scored = pct != null ? ` · scored ${Math.round(pct)}%` : '';
+    // Feedback cards show the score as their own "40% SCORE" figure — don't repeat it here.
+    const scored = pct != null && !isFeedbackResultsOut(a) ? ` · scored ${Math.round(pct)}%` : '';
     return {
       text: `${range('Started', 'Ended') ?? ''}${scored}`,
       fg: T.muted,
@@ -506,6 +508,19 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
   }
   return null;
 }
+
+/**
+ * Unit (7) / Subject (8) / General (9) Feedback: once results are out the card shows the
+ * score as a big "40% SCORE" figure (matching the web card) INSTEAD of a "View Results"
+ * button — there is no results screen to open for a feedback.
+ */
+const FEEDBACK_SCORE_FEATURES = new Set<number>([
+  FEEDBACK_FEATURE_IDS.unit,
+  FEEDBACK_FEATURE_IDS.subject,
+  FEEDBACK_FEATURE_IDS.general,
+]);
+const isFeedbackResultsOut = (a: FacultyItem): boolean =>
+  FEEDBACK_SCORE_FEATURES.has(a.featureId) && a.buttonPhase === 'view_results';
 
 /* ───────────────────────── Faculty activity card ───────────────────────── */
 
@@ -615,6 +630,8 @@ export function FacultyActivity({
   const surveyResults = a.featureId === 10 && (bp === 'view_results' || a.submitted);
   const actionable =
     surveyResults || bp === 'start_test' || bp === 'resume_test' || bp === 'view_results';
+  // Feedback with results out → the score figure replaces the View Results button.
+  const feedbackScore = isFeedbackResultsOut(a);
   const displayAction = surveyResults
     ? 'View Results'
     : isLive && (bp === 'start_test' || bp === 'resume_test')
@@ -774,6 +791,15 @@ export function FacultyActivity({
                 <Text style={[styles.actionText, { color: inkOn(PRIMARY) }]}>Read</Text>
               </Touchable>
             )
+          ) : feedbackScore ? (
+            // Unit / Subject / General Feedback with results out: the score, like the web card.
+            // No button — a feedback has no results screen. Nothing shown if no score came back.
+            a.scorePercentage != null ? (
+              <View style={styles.scoreBlock}>
+                <Text style={styles.scoreValue}>{Math.round(a.scorePercentage)}%</Text>
+                <Text style={styles.scoreLabel}>Score</Text>
+              </View>
+            ) : null
           ) : actionable ? (
             // Real CTA (Start / Resume / View Results; Live → "Join") — the only tappable button.
             <Touchable
@@ -1118,4 +1144,20 @@ const styles = StyleSheet.create({
     borderRadius: 9,
   },
   actionText: { fontSize: 13, fontFamily: FONTS.sansSemibold },
+  // Feedback "40% SCORE" figure (web card parity) — sits in the button slot.
+  scoreBlock: { alignItems: 'flex-end' },
+  scoreValue: {
+    fontSize: 22,
+    fontFamily: FONTS.monoBold,
+    color: ST.success,
+    lineHeight: lh(22, 1.1),
+  },
+  scoreLabel: {
+    fontSize: 9,
+    fontFamily: FONTS.monoBold,
+    color: T.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    marginTop: 2,
+  },
 });

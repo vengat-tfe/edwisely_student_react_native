@@ -16,6 +16,7 @@
 //
 
 import Foundation
+import NativeFeaturesCommon
 
 enum APIs {
 

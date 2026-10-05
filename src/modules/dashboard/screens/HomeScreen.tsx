@@ -23,6 +23,7 @@ import {
   refreshCourseRegistration,
   useCourseRegistrationClosed,
 } from '@modules/course-registration';
+import { feedbackParamsForCard, useOpenFeedback } from '@modules/feedbacks';
 import { plannerApi } from '@modules/planner';
 
 import {
@@ -57,6 +58,7 @@ import {
   usePlanner,
   useStats,
   useTimetable,
+  useWellness,
 } from '../hooks/useDashboard';
 import { Icon, type IconProps } from '../Icons';
 import { C, FONTS, ST, T, type Tone } from '../theme';
@@ -214,13 +216,14 @@ export const HomeScreen = (): JSX.Element => {
   const [localOrder, setLocalOrder] = useState<string[] | null>(null);
   const logout = useLogout();
 
-  // Section order from the layout, and a per-section query for each. `stats` is pinned →
-  // always fetched; every other section fetches only once the layout confirms it's present
-  // (so each streams in independently, no 6-10s wait on all of them together).
+  // Section order from the layout, and a per-section query for each. Every section (stats +
+  // live_activity included) fetches once the layout settles, so all their queryFns fire in the
+  // same tick and the getDashboardSectionV2 coalescer merges them into one combined request.
+  // Only my_courses rides its own parallel call (see dashboardRemote).
   const order: string[] = layoutQ.data?.order ?? [];
   const defaultOrder: string[] = layoutQ.data?.defaultOrder ?? [];
   const has = (k: string): boolean => order.includes(k);
-  const statsQ = useStats();
+  const statsQ = useStats(!layoutQ.isPending);
   // Attendance runtime gate. The stats query owns the flag (attendance_enabled → attendanceEnabled);
   // mirror it to storage on every success so it's readable app-wide + offline, and read the
   // resolved value (mirror ?? brand default) via useFeature everywhere attendance UI is gated.
@@ -231,6 +234,8 @@ export const HomeScreen = (): JSX.Element => {
   const liveQ = useLive(has('live_activity'));
   const timetableQ = useTimetable(has('today_timetable'));
   const facultyQ = useFaculty(has('faculty_feed'));
+  // Native (iOS) feedback flows — Feedback / Unit / Subject Feedback cards open directly.
+  const { openFeedback } = useOpenFeedback();
   const challengeQ = useChallenge(has('challenges'));
   const plannerQ = usePlanner(has('my_planner'));
   const coursesQ = useCourses(has('my_courses'));
@@ -238,6 +243,10 @@ export const HomeScreen = (): JSX.Element => {
   const gamesQ = useGames(has('play_learn'));
   const knowledgeQ = useKnowledge(has('knowledge_bytes'));
   const peersQ = usePeers(has('around_you'));
+  // wellness_checkin: fetched (so it joins the combined call) whenever it's in the user_layout,
+  // but intentionally NOT assigned/rendered — it stays in HIDDEN_SECTIONS. The data is cached,
+  // ready for when it's un-hidden later (remove it from HIDDEN_SECTIONS then; no API change).
+  useWellness(has('wellness_checkin'));
 
   // "Add to Planner" on faculty-feed cards — mirrors the Activity Wall. Session-local ✓ set for
   // instant feedback + the planner's own tasks (keyed "<feature>:<activity>") so ✓ survives a
@@ -583,6 +592,17 @@ export const HomeScreen = (): JSX.Element => {
       parent?.navigate('stu-curiosity-assessment', {
         screen: wantsResult ? 'Results' : 'Intro',
         params: { assessmentId: String(activityId) },
+      });
+      return;
+    }
+    // Feedback cards (6 General, 7 Unit, 8 Subject) → the ported native flow, same as the
+    // Activity Wall. ⚠️ PLATFORM: iOS-only; on Android useOpenFeedback shows the
+    // "isn't available" toast. The flow is a native modal, so Home never loses focus and
+    // `pendingRef` never fires — refetch the feed on close instead.
+    const feedbackParams = item ? feedbackParamsForCard({ ...item, featureId, activityId }) : null;
+    if (feedbackParams) {
+      void openFeedback(feedbackParams, {
+        onClosed: () => void facultyQ.refetch(),
       });
       return;
     }
