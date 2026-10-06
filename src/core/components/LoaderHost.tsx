@@ -16,7 +16,7 @@ const MIN_VISIBLE_MS = 550;
 
 export const LoaderHost = (): JSX.Element | null => {
   const theme = useTheme();
-  const [state, setState] = useState<{ visible: boolean; label: string }>({
+  const [state, setState] = useState<{ visible: boolean; label: string; detail?: string }>({
     visible: false,
     label: '',
   });
@@ -34,7 +34,7 @@ export const LoaderHost = (): JSX.Element | null => {
       if (cmd.visible) {
         clear();
         shownAt.current = Date.now();
-        setState({ visible: true, label: cmd.label ?? '' });
+        setState({ visible: true, label: cmd.label ?? '', detail: cmd.detail });
       } else {
         const wait = Math.max(0, MIN_VISIBLE_MS - (Date.now() - shownAt.current));
         clear();
@@ -71,6 +71,16 @@ export const LoaderHost = (): JSX.Element | null => {
             {state.label}
           </Text>
         ) : null}
+        {state.detail ? (
+          <Text
+            style={[
+              styles.detail,
+              { color: theme.colors.textMuted, fontFamily: theme.typography.fontFamily },
+            ]}
+          >
+            {state.detail}
+          </Text>
+        ) : null}
       </View>
     </View>
   );
@@ -95,4 +105,6 @@ const styles = StyleSheet.create({
   // fontFamily comes from the theme inline (a custom font ignores fontWeight, so
   // setting weight without the family falls back to the system font).
   label: { fontSize: 13, letterSpacing: 0.2 },
+  // Pulled up under the label (the card's gap is sized for spinner → label).
+  detail: { fontSize: 11.5, marginTop: -8, fontVariant: ['tabular-nums'] },
 });

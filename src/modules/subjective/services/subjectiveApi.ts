@@ -21,6 +21,7 @@ import Constants from 'expo-constants';
 import { ApiError, api, apiFor } from '@core/api';
 import { env } from '@core/config/env';
 
+import { toUrlList } from '../data/exam';
 import type { PickedFile } from '../pickers';
 import type {
   ApiSubjectiveResultsData,
@@ -116,6 +117,11 @@ export interface UploadSheetInput {
  *  error (so it doesn't log to the console or pop the global error dialog). */
 export interface SubmitOutcome {
   expired: boolean;
+  /** Per-question save only: the question's COMPLETE file list now on the server (kept files
+   *  first, new uploads after, as presigned URLs) — the submit handoff's "new source of truth for
+   *  the question, feed it back into the next save's existing_s3_urls". Undefined when expired
+   *  or when the backend didn't return a list (then the screen keeps its previous behaviour). */
+  answerUrls?: string[];
 }
 
 /** Run a submit POST; map an in-body 204 to an `expired` outcome instead of throwing. */
@@ -179,7 +185,7 @@ export const subjectiveApi = {
   // 6. POST submitSubjectiveTestQuestion → per-Q answer + optional files (timeout scaled to the
   //    upload size). 200 ok · 204 expired · 400 conflict. The backend now keeps the filename the
   //    student picked (no timestamp suffix) — uniqueness comes from the S3 path.
-  submitQuestion: ({
+  submitQuestion: async ({
     questionnaireId,
     questionId,
     answer,
@@ -205,12 +211,20 @@ export const subjectiveApi = {
     }
     // Timeout scaled to the NEW files being uploaded (kept URLs aren't re-uploaded).
     const bytes = (files ?? []).reduce((n, f) => n + (f.sizeBytes ?? 0), 0);
-    return submitOrExpired(() =>
-      api.post('/questionnaireSubjective/submitSubjectiveTestQuestion', fd, {
-        headers: FORM_HEADERS,
-        timeout: uploadTimeoutMs(bytes),
-      }),
-    );
+    let answerUrls: string[] | undefined;
+    const outcome = await submitOrExpired(async () => {
+      const res = await api.post<{ answer_url?: string[] | string | null }>(
+        '/questionnaireSubjective/submitSubjectiveTestQuestion',
+        fd,
+        { headers: FORM_HEADERS, timeout: uploadTimeoutMs(bytes) },
+      );
+      // Adopt the server's file list ONLY when it actually sent one (array — incl. [] after a
+      // clear — or a single/joined string). Absent/null → leave undefined so an older backend
+      // that doesn't return it can't make the screen drop files it is still showing.
+      const raw = res?.answer_url;
+      if (Array.isArray(raw) || typeof raw === 'string') answerUrls = toUrlList(raw);
+    });
+    return outcome.expired ? outcome : { expired: false, answerUrls };
   },
 
   // 7. POST uploadSubjectiveAnswerSheet → single combined file (bulk mode). Timeout scaled to

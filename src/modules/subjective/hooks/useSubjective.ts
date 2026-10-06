@@ -49,6 +49,12 @@ export const useSubjectiveTest = (questionnaireId: number, enabled = true) =>
     queryFn: () => subjectiveApi.getTest(questionnaireId),
     enabled: enabled && Boolean(questionnaireId),
     select: mapApiToExam,
+    // Load FRESH on every open — never render a cached copy of the test. The flow seeds its state
+    // (answers, uploads, the timer) from this response ONCE when it mounts, so a cached copy from
+    // a previous visit would start the timer / answers from stale data (issue 15). gcTime 0 drops
+    // the cache as soon as the screen closes; staleTime 0 refetches on every mount.
+    staleTime: 0,
+    gcTime: 0,
     meta: { silent: true },
   });
 

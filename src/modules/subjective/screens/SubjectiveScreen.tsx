@@ -50,7 +50,6 @@ import {
 } from '@core/components';
 import { useExamPermissionWatch, useKeepScreenAwake, useNetwork } from '@core/hooks';
 import { useRealtimeSubscription } from '@core/realtime';
-import { storage } from '@core/storage';
 import {
   hideLoader,
   isOnline,
@@ -88,7 +87,12 @@ import {
   safeViolationMeta,
   VIOLATION_EVENT,
 } from '../data/exam';
-import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
+import {
+  downloadUploadedFile,
+  pickAttachment,
+  type AttachSource,
+  type PickedFile,
+} from '../pickers';
 import { SubjectiveResultsScreen } from './SubjectiveResultsScreen';
 import { Icon } from '../Icons';
 import { FONTS, HERO_GRADIENT, PRIMARY, ST, T } from '../theme';
@@ -118,10 +122,11 @@ const PASTE_CHAR_THRESHOLD = 20;
 // objective exam's PROCTOR_THROTTLE_MS. Does NOT apply to the counted tab_switch / full_screen
 // path (those go through sendProctorAction, which the threshold logic depends on).
 const PROCTOR_THROTTLE_MS = 10_000;
-// one_go (bulk) time reporting cadence — mirrors web (30 s). The backend computes the bulk
-// countdown as timelimit − recorded time, so without these deltas a resume handed the student
-// their FULL duration back. Plus a report on backgrounding and right before the final submit.
-const BULK_TIME_REPORT_MS = 30_000;
+// Elapsed-time reporting cadence (both modes) — mirrors web's 30 s. The backend computes the
+// countdown as timelimit − recorded time, and the timer is taken from the SERVER on every open
+// (nothing is stored on the device), so these deltas are what stop a close/kill + reopen from
+// handing time back. Plus a report on backgrounding, on leaving a question and before submitting.
+const TIME_REPORT_MS = 30_000;
 
 /** Questions grouped by their PART (section), in order — questions are already sorted by
  *  section in mapApiToExam, so a part is a consecutive run. Used for parts segregation in the
@@ -325,10 +330,12 @@ const SubjectiveFlow = ({
   // (entering offline would fail session/save/submit and, in kiosk mode, try to pin offline).
   const netConnected = useNetwork().isConnected;
 
-  // Local wall-clock deadline for THIS attempt, so resuming continues from the time
-  // that's actually left instead of restarting the timer. The backend's
-  // remaining_test_duration isn't reliably reduced on resume, so we pin a deadline
-  // when the test first starts and restore from it on resume (same device).
+  // REMAINING TIME comes from the SERVER on every open (getSubjectiveTest's
+  // remaining_test_duration, computed from the time-spent it has recorded). Nothing about the
+  // timer is persisted on the device — a saved deadline used to override the server and went
+  // stale after a faculty reopen / time extension (issue 15). The elapsed-time reports (every
+  // TIME_REPORT_MS, on backgrounding, on leaving a question and before submitting) keep the
+  // server's value accurate, so closing and reopening can't hand time back.
   // ── time-spent ledger — what the server has actually ACCEPTED (see useTimeSpentLedger) ──
   const ledger = useTimeSpentLedger(questionnaireId);
   // When the CURRENT question was first shown. Time since then has NOT been reported yet, so
@@ -342,18 +349,19 @@ const SubjectiveFlow = ({
   const adoptRemaining = (serverSecs: number): number =>
     Math.max(0, serverSecs - ledger.unsyncedSecs(currentQuestionSecs()));
 
-  const deadlineKey = `subjective:deadline:${questionnaireId}`;
+  // IN-MEMORY wall-clock deadline for this screen session only (never persisted). Lets the
+  // countdown stay accurate across backgrounding — the 1 s setTimeout is throttled/paused while
+  // the app is in the background — by recomputing from it on return to the foreground.
+  const deadlineRef = useRef<number | null>(null);
+  const pinDeadline = (secsLeft: number): void => {
+    deadlineRef.current = Date.now() + secsLeft * 1000;
+  };
+  // Timer start (fresh start AND resume): always the server's remaining, minus the time we're
+  // still holding that the server hasn't been told about yet.
   const resolveRemainingSecs = (): number => {
-    const serverRem = adoptRemaining(exam.remainingSec);
-    const deadline = storage.getNumber(deadlineKey);
-    if (deadline != null) {
-      // Resuming: seconds left on the pinned deadline, but never MORE than the server
-      // reports — so the server can only ever shorten the remaining time, never extend it.
-      return Math.max(0, Math.min(serverRem, Math.round((deadline - Date.now()) / 1000)));
-    }
-    // First start on this device → trust the server's remaining and pin the deadline.
-    storage.setNumber(deadlineKey, Date.now() + serverRem * 1000);
-    return serverRem;
+    const rem = adoptRemaining(exam.remainingSec);
+    pinDeadline(rem);
+    return rem;
   };
 
   // ── API mutations (per-Q submit / bulk upload / final submit / telemetry) ──
@@ -363,7 +371,10 @@ const SubjectiveFlow = ({
   const recordProctor = useRecordProctorAction();
   const seen = useUpdateSeen();
   const session = useTrackSession();
-  const saving = submitQuestion.isPending;
+  // True while re-fetching already-uploaded files before a per-question save (web-style full-set
+  // upload) — folded into `saving` so the "Saving…" loader shows and Save & next stays disabled.
+  const [preparingUpload, setPreparingUpload] = useState(false);
+  const saving = submitQuestion.isPending || preparingUpload;
   // True for the WHOLE final-submit sequence (auto or manual: time-spent → save → submit,
   // or bulk upload → submit). While set, an OPAQUE "Submitting…" screen (see the early
   // return below) covers everything — so the test / "Resume assessment" instructions don't
@@ -417,12 +428,18 @@ const SubjectiveFlow = ({
     exam.questions.map(() => []),
   );
   // Previously-uploaded answer files (resume), now EDITABLE. Seeded from getSubjectiveTest's
-  // answer_url per question. On every per-question save this set is re-sent as `keepUrls` →
-  // the submit's `existing_s3_urls` field, so the backend keeps them and appends any new
-  // uploads (instead of replacing); dropping one here removes it from the server on the next
-  // save. Was previously rendered read-only — the reported bug was that resumed uploads could
-  // be neither removed nor replaced.
+  // answer_url per question. On every per-question save these are re-fetched (cached) and re-sent
+  // in answer_url together with any new picks — web's model (see buildFiles); dropping one here
+  // removes it from the server on the next save, since the backend replaces the set with what's
+  // sent. Was previously rendered read-only — the reported bug was that resumed uploads could be
+  // neither removed nor replaced.
   const [savedUrls, setSavedUrls] = useState<string[][]>(() =>
+    exam.questions.map((q) => q.savedFileUrls ?? []),
+  );
+  // The already-uploaded files the SERVER holds right now per question. Seeded from the load, then
+  // set to the kept list after every successful save (markServerKept). Drives "was an uploaded
+  // file removed?" (→ the question must be saved so the server drops it).
+  const [serverUrls, setServerUrls] = useState<string[][]>(() =>
     exam.questions.map((q) => q.savedFileUrls ?? []),
   );
   // Which questions have actually been PERSISTED to the server (submitSubjectiveTestQuestion
@@ -486,10 +503,10 @@ const SubjectiveFlow = ({
       // REST's remaining is server-computed too → subtract our unsynced time before adopting it.
       const rem = adoptRemaining(exam.remainingSec);
       setSecs(rem);
-      storage.setNumber(deadlineKey, Date.now() + rem * 1000);
+      pinDeadline(rem);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exam, deadlineKey]);
+  }, [exam]);
 
   // TEST channel (scope 'activity'). For a STUDENT this carries only `exam.ended`; it also carries
   // the faculty-grid signal `monitor.student_update`, which we IGNORE (filter strictly by type).
@@ -519,13 +536,13 @@ const SubjectiveFlow = ({
             // (min(duration−spent, doe−now)). It's computed from the time-spent the server has
             // ACCEPTED, so subtract what we're still holding (unreported current-question time +
             // any queued failed push) before adopting it — otherwise the student gets back time
-            // they already used. SET the countdown (not a delta) and re-pin the deadline so a
-            // resume matches. Idempotent on redelivery.
+            // they already used. SET the countdown (not a delta) and re-pin the in-memory
+            // deadline (background accuracy). Idempotent on redelivery.
             const rem = Number(e.payload?.remaining_seconds);
             if (!Number.isFinite(rem) || rem < 0) return;
             const eff = adoptRemaining(rem);
             setSecs(eff);
-            storage.setNumber(deadlineKey, Date.now() + eff * 1000);
+            pinDeadline(eff);
             break;
           }
           case 'exam.student_removed':
@@ -820,29 +837,28 @@ const SubjectiveFlow = ({
 
   // Timer accuracy across backgrounding: the setTimeout countdown is throttled/paused while
   // the app is in the background, so it under-counts elapsed time. On returning to the
-  // foreground, recompute the remaining time from the pinned wall-clock deadline (Date.now-
+  // foreground, recompute the remaining time from the IN-MEMORY wall-clock deadline (Date.now-
   // based) so the timer reflects real elapsed time (and auto-submits if it ran out while away).
   useEffect(() => {
     if (screen !== 'test') return;
     const sub = AppState.addEventListener('change', (state) => {
       if (state !== 'active') return;
-      const deadline = storage.getNumber(deadlineKey);
+      const deadline = deadlineRef.current;
       if (deadline == null) return;
       setSecs(Math.max(0, Math.round((deadline - Date.now()) / 1000)));
     });
     return () => sub.remove();
-  }, [screen, deadlineKey]);
+  }, [screen]);
 
-  // one_go (bulk) time reporting while the student is in the bulk test screen: a delta every
-  // BULK_TIME_REPORT_MS (web uses 30 s) + one when the app leaves the foreground (so a kill loses
-  // at most the time since then). Without these the backend recorded no bulk time, so the server
-  // countdown (timelimit − recorded) handed back the FULL duration on every resume. The final
-  // flush before submit is in finalizeBulk. reportBulkTime only touches refs + the stable ledger.
+  // Elapsed-time reporting while the student is in the test screen (BOTH modes): a delta every
+  // TIME_REPORT_MS (web uses 30 s) + one when the app leaves the foreground, so a kill loses at
+  // most the time since then. The timer is read from the server on every open, so this is what
+  // keeps that value honest. reportElapsedTime only touches refs + the stable ledger.
   useEffect(() => {
-    if (screen !== 'test' || mode !== 'bulk') return undefined;
-    const id = setInterval(() => void reportBulkTime(), BULK_TIME_REPORT_MS);
+    if (screen !== 'test') return undefined;
+    const id = setInterval(() => void reportElapsedTime(), TIME_REPORT_MS);
     const sub = AppState.addEventListener('change', (st) => {
-      if (st !== 'active') void reportBulkTime();
+      if (st !== 'active') void reportElapsedTime();
     });
     return () => {
       clearInterval(id);
@@ -891,10 +907,19 @@ const SubjectiveFlow = ({
       showToast(err);
       return;
     }
-    // Block re-attaching a file that's already in this target (same-named files also
-    // collide server-side once roll-number-prefixed, so keep the list unique).
+    // Block re-attaching a file that's already in this target. Same-named files also COLLIDE
+    // server-side (stored at {roll}/{question_id}/{filename} → the second overwrites the first),
+    // so also check the question's already-UPLOADED files by name — after a save they're shown
+    // as saved URLs, not local picks, so isSameFile alone wouldn't see them.
     const existing = kind === 'bulk' ? bulkAttachments : (attachments[qi] ?? []);
-    if (existing.some((f) => isSameFile(f, file))) {
+    const uploadedNames =
+      kind === 'bulk'
+        ? []
+        : (savedUrls[qi] ?? []).map((u, i) => savedFileLabel(u, i).toLowerCase());
+    if (
+      existing.some((f) => isSameFile(f, file)) ||
+      uploadedNames.includes(file.name.toLowerCase())
+    ) {
       showToast('That file is already attached.');
       return;
     }
@@ -1076,9 +1101,9 @@ const SubjectiveFlow = ({
     return () => sub.remove();
   }, [preflightFailures.length, recheck]);
   const goReceipt = (): void => {
-    // Attempt is over — drop the pinned timer deadline AND any queued time-spent so a future
+    // Attempt is over — drop the in-memory deadline AND any queued time-spent so a future
     // (re)attempt starts clean and can't inherit a stale subtraction.
-    storage.remove(deadlineKey);
+    deadlineRef.current = null;
     ledger.clear();
     setFinalizing(false);
     setSubmitOpen(false);
@@ -1103,15 +1128,26 @@ const SubjectiveFlow = ({
     return true;
   };
 
-  // The `existing_s3_urls` argument for a per-question submit — the previously-uploaded files
-  // being retained (see the submit handoff). Tri-state so the backend does the right thing:
-  //  • Question that NEVER had server files (fresh) → undefined → field omitted → legacy replace
-  //    (the new uploads simply become the whole set; nothing to keep).
-  //  • Question that HAD server files (resume) → the retained set (from `savedUrls`) — which may
-  //    be [] after removing them all, sent present-empty to explicitly clear. This makes the
-  //    backend keep+append instead of silently replacing the earlier attachments.
-  const keepUrlsArg = (i: number): string[] | undefined =>
-    (exam.questions[i]?.savedFileUrls?.length ?? 0) > 0 ? (savedUrls[i] ?? []) : undefined;
+  // UPLOAD MODEL = WEB'S (no existing_s3_urls). Every per-question save sends the question's
+  // COMPLETE file set in answer_url: the already-uploaded files (downloaded once per session via
+  // downloadUploadedFile, then cached) followed by the newly picked local files. The backend
+  // replaces the stored set with exactly what the request carries, so nothing kept is lost and a
+  // removed file simply isn't sent. Mobile previously relied on existing_s3_urls, which the
+  // backend only recently fixed — on a server without that fix the kept files were dropped while
+  // web's re-uploaded ones survived (issues 25/26). Throws if an uploaded file can't be fetched,
+  // so the caller blocks the save instead of silently losing that file.
+  const reuploadCacheRef = useRef(new Map<string, PickedFile>());
+  const buildFiles = async (kept: string[], local: PickedFile[]): Promise<PickedFile[]> => {
+    const downloaded = await Promise.all(
+      kept.map((url) => downloadUploadedFile(url, reuploadCacheRef.current)),
+    );
+    return [...downloaded, ...local];
+  };
+  // After a successful save the server holds exactly the kept files that were re-sent (plus the new
+  // local ones, which stay in `attachments` and are re-sent on the next save — like web, which keeps
+  // its File objects). Record the kept set so "was an uploaded file removed?" resets.
+  const markServerKept = (idx: number, kept: string[]): void =>
+    setServerUrls((s) => s.map((v, i) => (i === idx ? kept : v)));
 
   // Submit the CURRENT per-question answer (text as shown + any attachment), then run `after`
   // on success. `expired` (in-body 204) ends the attempt → receipt. On failure (e.g. the
@@ -1123,11 +1159,13 @@ const SubjectiveFlow = ({
       after?.();
       return;
     }
+    const questionId = q.id;
     const savedIdx = qi;
     // Snapshot exactly what we submit, so the "answered" mark is computed from the SAVED payload
     // (not whatever the fields hold when the request settles).
     const answer = answers[qi] ?? '';
-    const files = attachments[qi] ?? [];
+    const kept = savedUrls[qi] ?? [];
+    const local = attachments[qi] ?? [];
     // Use mutateAsync (promise bound to THIS request), NOT mutate(vars, { onSuccess }). The
     // per-call onSuccess/onError are tied to the shared submitQuestion observer's CURRENT
     // mutation, so a second per-Q save fired before the first settles (rapid Save & next /
@@ -1135,32 +1173,53 @@ const SubjectiveFlow = ({
     // (→ the progress bar / "N submitted") stuck at the old count and skipping navigation.
     // That was the intermittent "0 submitted after a successful save". The awaited promise
     // always resolves for its own request, so the update is reliable.
-    // Files to KEEP for THIS question, sent as existing_s3_urls (see keepUrlsArg): undefined for
-    // a fresh question (legacy replace), else the retained set — [] to clear — for a resumed one.
-    const keepUrls = keepUrlsArg(savedIdx);
-    void submitQuestion
-      .mutateAsync({ questionnaireId, questionId: q.id, answer, files, keepUrls })
-      .then((res) => {
+    void (async () => {
+      // 1. Re-materialise the already-uploaded files (cached after the first time) — shows the
+      //    "Saving…" loader meanwhile. If one can't be fetched, block the save (alert) rather than
+      //    send a set without it, which would delete it server-side.
+      setPreparingUpload(true);
+      let files: PickedFile[] | null = null;
+      try {
+        files = await buildFiles(kept, local);
+      } catch (e) {
+        logger.error(e, { label: 'subjective:reuploadPrepare', questionId });
+        if (!isOfflineError(e)) {
+          showAlert(
+            'We couldn’t prepare your uploaded files to save this answer. Check your connection and try again.',
+            undefined,
+            'Alert',
+          );
+        }
+      }
+      setPreparingUpload(false);
+      if (!files) return;
+      // 2. Save the complete set (no existing_s3_urls — the backend replaces with what's sent).
+      try {
+        const res = await submitQuestion.mutateAsync({
+          questionnaireId,
+          questionId,
+          answer,
+          files,
+        });
         if (res.expired) {
           goReceipt();
           return;
         }
-        // Mark "answered" from what was ACTUALLY saved: text / attachment / previously-uploaded
-        // file → answered; all cleared → un-mark. So erasing an answer and saving removes the
-        // palette/progress "answered" state instead of leaving it stuck.
-        const answered =
-          answer.trim().length > 0 || files.length > 0 || (savedUrls[savedIdx]?.length ?? 0) > 0;
+        markServerKept(savedIdx, kept);
+        // Mark "answered" from what was ACTUALLY saved: text / any file → answered; all cleared →
+        // un-mark. So erasing an answer and saving removes the palette/progress "answered" state.
+        const answered = answer.trim().length > 0 || files.length > 0;
         setSaved((s) =>
           s[savedIdx] === answered ? s : s.map((v, i) => (i === savedIdx ? answered : v)),
         );
         after?.();
-      })
-      .catch((e) => {
+      } catch (e) {
         // Genuine failure (e.g. the 400 similar-answer / conflict check): alert and DON'T run
         // `after`, so the student stays on this question to fix it. Offline is already alerted
         // by the api layer (alertSubmitFailure no-ops it).
         alertSubmitFailure(e);
-      });
+      }
+    })();
   };
 
   // Leaving the current question — Save & next, Previous, AND palette jump all go through
@@ -1170,7 +1229,7 @@ const SubjectiveFlow = ({
   //  • Was answered but now CLEARED → save the empty answer so the server clears it and the
   //    question is un-marked (fixes "erased the answer but it's still marked answered").
   //  • A previously-uploaded file was REMOVED → save, so the shrunken set reaches the server
-  //    (the save re-sends the kept files as keepUrls, dropping the removed one).
+  //    (the save re-sends only the kept files, so the removed one is dropped).
   //  • Untouched empty question → just move (saving empty would change nothing).
   //  • Untouched question with only kept server-side uploads → just move; there's nothing to
   //    change, and the kept files are safe (any save resends them, so they're no longer wiped).
@@ -1183,7 +1242,7 @@ const SubjectiveFlow = ({
     if (q?.id && spent > 0) void ledger.report(q.id, spent);
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     const wasSaved = saved[qi] ?? false;
-    const origSaved = exam.questions[qi]?.savedFileUrls?.length ?? 0;
+    const origSaved = serverUrls[qi]?.length ?? 0; // what the server holds NOW (not first load)
     const curSaved = savedUrls[qi]?.length ?? 0;
     const savedRemoved = curSaved < origSaved;
     // Was answered but is now completely empty (text cleared, no files) → save the empty answer
@@ -1227,22 +1286,28 @@ const SubjectiveFlow = ({
     return false;
   };
 
-  // one_go (bulk) TIME REPORTING. Bulk has no per-question clock, so `qShownAt` is reused as
-  // "time since the last report": report that delta as TEST-level time (question_id omitted —
-  // the backend accrues it on the submission, which its bulk countdown is computed from) and
-  // restart the clock. Called every BULK_TIME_REPORT_MS, on backgrounding, and before the final
-  // submit. Never throws — a failed push is retried then queued by the ledger.
-  const reportBulkTime = (): Promise<void> => {
+  // ELAPSED-TIME REPORTING (both modes). `qShownAt` = "time since the last report": report that
+  // delta and restart the clock. per_question → against the CURRENT question (via qiRef, since the
+  // interval outlives question changes); one_go → TEST-level (question_id omitted; the backend
+  // accrues it on the submission). Called every TIME_REPORT_MS, on backgrounding, and before the
+  // final bulk submit (leaving a question / the per-Q final submit report on their own). Never
+  // throws — a failed push is retried then queued by the ledger.
+  const qiRef = useRef(qi);
+  qiRef.current = qi;
+  const reportElapsedTime = (): Promise<void> => {
     const spent = currentQuestionSecs();
     qShownAt.current = Date.now();
-    return spent > 0 ? ledger.report(null, spent) : Promise.resolve();
+    if (spent <= 0) return Promise.resolve();
+    if (mode === 'bulk') return ledger.report(null, spent);
+    const id = exam.questions[qiRef.current]?.id;
+    return id ? ledger.report(id, spent) : Promise.resolve();
   };
 
   // Bulk FINAL submit (any type): flush the last stretch of bulk time first (only when online —
   // offline, finalizeTest's gate banks it via canSubmitNow), then the normal final submit.
   const finalizeBulk = async (type: SubmissionTypeValue): Promise<void> => {
     if (isOnline()) {
-      await reportBulkTime();
+      await reportElapsedTime();
       await ledger.flush();
     }
     finalizeTest(type);
@@ -1291,7 +1356,7 @@ const SubjectiveFlow = ({
     const q = exam.questions[qi];
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     // A previously-uploaded file removed on this (current) question also needs persisting.
-    const origSaved = exam.questions[qi]?.savedFileUrls?.length ?? 0;
+    const origSaved = serverUrls[qi]?.length ?? 0; // what the server holds NOW (not first load)
     const curSaved = savedUrls[qi]?.length ?? 0;
     const savedRemoved = curSaved < origSaved;
     const manual = type === SubmissionType.manual;
@@ -1317,22 +1382,23 @@ const SubjectiveFlow = ({
       //    through to finalize so the test never hangs on an expired timer / auto-submit.
       if (hasInput || savedRemoved) {
         const savedIdx = qi;
+        const kept = savedUrls[qi] ?? [];
         try {
+          // Complete file set, web-style: re-fetched uploaded files + new picks (no
+          // existing_s3_urls). A fetch failure throws into the catch below like a failed save.
+          const sentFiles = await buildFiles(kept, attachments[qi] ?? []);
           const res = await submitQuestion.mutateAsync({
             questionnaireId,
             questionId: q.id,
             answer: answers[qi] ?? '',
-            files: attachments[qi] ?? [],
-            keepUrls: keepUrlsArg(qi),
+            files: sentFiles,
           });
           if (res.expired) {
             goReceipt();
             return;
           }
-          const answered =
-            (answers[qi] ?? '').trim().length > 0 ||
-            (attachments[qi]?.length ?? 0) > 0 ||
-            curSaved > 0;
+          markServerKept(savedIdx, kept);
+          const answered = (answers[qi] ?? '').trim().length > 0 || sentFiles.length > 0;
           setSaved((s) =>
             s[savedIdx] === answered ? s : s.map((v, i) => (i === savedIdx ? answered : v)),
           );

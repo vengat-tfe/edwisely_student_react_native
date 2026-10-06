@@ -14,6 +14,13 @@ export interface EnvironmentConfig {
   apiBaseUrl: string;
   /** Sent to / used by the Lambda APIs to pick their environment. */
   appEnvironment: LambdaEnv;
+  /**
+   * The LEGACY Python API root (with trailing slash) — what the legacy iOS app called
+   * `pythonUrl`. Only the ported native features use it (Feedbacks: nativefeatures/ios/
+   * feedbacks), authenticated with the token from `/auth/getLegacyToken`. Values are the
+   * legacy app's `stagingPythonBaseUrl` / `proPythonBaseUrl` (Constants.swift:26/28).
+   */
+  legacyApiBaseUrl: string;
   /** Freshdesk Help Center (tickets). Domain has no https:// prefix; the API key
    *  ships in the bundle (direct-from-app). Empty → Help Center error state. */
   freshdesk: { domain: string; apiKey: string };
@@ -36,11 +43,13 @@ export const ENVIRONMENTS: Record<AppEnv, EnvironmentConfig> = {
   staging: {
     apiBaseUrl: 'https://studenthackathon.edwisely.com',
     appEnvironment: 'test',
+    legacyApiBaseUrl: 'https://stagingstudentpython.edwisely.com/',
     ...FRESHWORKS,
   },
   production: {
     apiBaseUrl: 'https://studentapp.edwisely.com/',
     appEnvironment: 'vapt',
+    legacyApiBaseUrl: 'https://dbchangesstudent.edwisely.com/',
     ...FRESHWORKS,
   },
 };

@@ -44,6 +44,8 @@ export const SubmitView = ({
   onBack,
   onSubmit,
   readOnly = false,
+  readOnlyReason = 'closed',
+  onViewFeedback,
   onViewFile,
 }: {
   p: Project;
@@ -55,6 +57,11 @@ export const SubmitView = ({
   /** View-only mode: the checkpoint's submission window has closed, so the student can
    *  read what they submitted but can no longer edit or re-submit it. */
   readOnly?: boolean;
+  /** Why it's view-only: the window/project CLOSED, or faculty already GRADED it — a graded
+   *  checkpoint is final even while its window is still open. */
+  readOnlyReason?: 'closed' | 'graded';
+  /** Graded → offer a shortcut to the feedback. */
+  onViewFeedback?: () => void;
   onViewFile?: (f: ProjFile) => void;
 }): JSX.Element => {
   const insets = useSafeAreaInsets();
@@ -185,9 +192,12 @@ export const SubmitView = ({
                 <View style={styles.viewOnlyBox}>
                   <Icon.shield size={16} color={T.muted} style={{ marginTop: 1 }} />
                   <Text style={styles.viewOnlyText}>
-                    <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>View only. </Text>
-                    The submission window for this checkpoint has closed — you can review what you
-                    submitted, but it can no longer be edited or re-submitted.
+                    <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>
+                      {readOnlyReason === 'graded' ? 'Graded. ' : 'View only. '}
+                    </Text>
+                    {readOnlyReason === 'graded'
+                      ? 'Your faculty has graded this checkpoint — you can review what you submitted, but it can no longer be edited or re-submitted.'
+                      : 'The submission window for this checkpoint has closed — you can review what you submitted, but it can no longer be edited or re-submitted.'}
                   </Text>
                 </View>
               ) : late ? (
@@ -237,8 +247,12 @@ export const SubmitView = ({
                 {readOnly ? (
                   <>
                     <Eyebrow style={{ marginBottom: 8 }}>Attached files</Eyebrow>
-                    {files.length > 0 ? (
-                      files.map((f, i) => <FileRow key={i} f={f} onView={(x) => onViewFile?.(x)} />)
+                    {/* What was actually SUBMITTED — not the local edit list, which can differ
+                        if the screen turned view-only mid-edit (graded / closed meanwhile). */}
+                    {(step.sub?.files ?? []).length > 0 ? (
+                      (step.sub?.files ?? []).map((f, i) => (
+                        <FileRow key={i} f={f} onView={(x) => onViewFile?.(x)} />
+                      ))
                     ) : (
                       <Text style={styles.emptyHint}>No files were attached.</Text>
                     )}
@@ -326,13 +340,24 @@ export const SubmitView = ({
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         {readOnly ? (
-          <Touchable
-            accessibilityLabel="Close"
-            onPress={onBack}
-            style={[styles.cancelBtn, { flex: 1 }]}
-          >
-            <Text style={styles.cancelText}>Close</Text>
-          </Touchable>
+          <>
+            <Touchable
+              accessibilityLabel="Close"
+              onPress={onBack}
+              style={[styles.cancelBtn, onViewFeedback ? null : { flex: 1 }]}
+            >
+              <Text style={styles.cancelText}>Close</Text>
+            </Touchable>
+            {onViewFeedback ? (
+              <Touchable
+                accessibilityLabel="View feedback"
+                onPress={onViewFeedback}
+                style={styles.submitBtn}
+              >
+                <Text style={[styles.submitText, { color: inkOn(PT.solid) }]}>View feedback</Text>
+              </Touchable>
+            ) : null}
+          </>
         ) : (
           <>
             <Touchable accessibilityLabel="Cancel" onPress={onBack} style={styles.cancelBtn}>

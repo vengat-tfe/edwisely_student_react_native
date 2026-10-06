@@ -21,6 +21,8 @@
 export interface LoaderCommand {
   visible: boolean;
   label?: string;
+  /** Optional smaller second line under the label (e.g. "3.2 MB of 105.0 MB"). */
+  detail?: string;
 }
 type LoaderHandler = (cmd: LoaderCommand) => void;
 
@@ -45,9 +47,9 @@ const broadcast = (cmd: LoaderCommand): void => {
 };
 
 /** Show the global blocking loader (reference-counted). */
-export const showLoader = (label = 'Please wait…'): void => {
+export const showLoader = (label = 'Please wait…', detail?: string): void => {
   loaderCount += 1;
-  broadcast({ visible: true, label });
+  broadcast({ visible: true, label, detail });
 };
 
 /** Hide one showLoader — the overlay closes only when the last one is hidden. */

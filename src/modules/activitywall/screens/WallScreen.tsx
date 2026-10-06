@@ -28,6 +28,7 @@ import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
 import { ensureOnline, showAlert, showToast, withLoader } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
+import { feedbackParamsForCard, useOpenFeedback } from '@modules/feedbacks';
 import { plannerApi } from '@modules/planner';
 
 import { FacultyActivity, PageHeader, WallDropdown, planDeadline } from '../components';
@@ -87,6 +88,8 @@ export function WallScreen(): JSX.Element {
   // on-success cache patch lands. Durable read status comes from the wall's `seen_results` (→ isRead).
   const [read, setRead] = useState<Set<number>>(new Set());
   const qc = useQueryClient();
+  // Native (iOS) feedback flows — General feedback (feature 6) opens from here.
+  const { openFeedback } = useOpenFeedback();
   // Set when we navigate INTO an activity (Start/Resume/View Results). On returning to the wall we
   // silently refetch so a just-started/submitted activity shows its fresh status/button.
   const openedActivityRef = useRef(false);
@@ -150,59 +153,12 @@ export function WallScreen(): JSX.Element {
     staleTime: 0,
   });
 
-  // Ordering. getActivityWall returns no meaningful order (it sent an activity that ended 4 days
-  // ago above one that ended today) and the request carries no sort param, so the wall orders
-  // what it has — by what the student can DO with it, then by date within each group:
-  //   0. live now and NOT yet submitted — Start / Resume / Join. Most recently STARTED first.
-  //   1. upcoming — soonest start first (what's next).
-  //   2. results available ("View Results") — most recently ended first.
-  //   3. everything else (already submitted, awaiting results, missed, no CTA) — most recently
-  //      ended first.
-  // Undated activities keep server order at the bottom of their group rather than jumping around.
-  //
-  // Activity Wall issue #1 (QA 2026-09-03): "the latest activity should be displayed first".
-  // Group 0 used to be every upcoming/ongoing activity ordered by SOONEST DEADLINE, and it went by
-  // the activity's own status alone — so something the student had ALREADY SUBMITTED still sat in
-  // the top group, and because it started earlier its deadline was earlier, so it was listed above
-  // an activity that had just started. Now a submitted activity drops to group 3 (nothing left to
-  // do), live activities show newest first, and upcoming ones get their own group so a future start
-  // can't outrank something live now. Trade-off, accepted: among live activities, one that started
-  // earlier and closes soon is no longer pinned to the very top.
-  //
-  // ⚠️ This can only order the pages ALREADY FETCHED (PAGE_SIZE at a time). If the server's own
-  // order is arbitrary, a later page can hold an item that belongs higher up, so the list
-  // re-orders as it pages in. The durable fix is an `order_by` on getActivityWall.
-  const items = useMemo(() => {
-    const all = query.data?.pages.flatMap((p) => p.items) ?? [];
-    const rank = (a: FacultyItem): 0 | 1 | 2 | 3 =>
-      a.status === 'ongoing' && !a.submitted
-        ? 0
-        : a.status === 'upcoming'
-          ? 1
-          : a.buttonPhase === 'view_results'
-            ? 2
-            : 3;
-    // The date each group sorts on, and its direction:
-    //   0 → start, newest first · 1 → start, soonest first · 2/3 → end, most recent first.
-    const at = (a: FacultyItem, r: number): number | null =>
-      r === 0 || r === 1
-        ? (parseMs(a.start) ?? parseMs(a.end))
-        : (parseMs(a.end) ?? parseMs(a.start));
-    return all
-      .map((a, i) => ({ a, i })) // index keeps the sort stable for equal/absent dates
-      .sort((x, y) => {
-        const rx = rank(x.a);
-        const ry = rank(y.a);
-        if (rx !== ry) return rx - ry;
-        const tx = at(x.a, rx);
-        const ty = at(y.a, ry);
-        if (tx == null || ty == null)
-          return tx == null && ty == null ? x.i - y.i : tx == null ? 1 : -1;
-        // Upcoming counts UP to its start; every other group lists the most recent first.
-        return rx === 1 ? tx - ty : ty - tx;
-      })
-      .map((e) => e.a);
-  }, [query.data]);
+  // Ordering: EXACTLY the order getActivityWall returns, page after page — the backend owns
+  // it. (This used to re-sort client-side into live → upcoming → View Results → the rest, per
+  // Activity Wall QA issue #1 of 2026-09-03; removed on request so the wall matches the API
+  // response 1:1. Because nothing is re-sorted, later pages simply append — no reshuffling
+  // as the list pages in.)
+  const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
 
   // #4 — auto-refresh when an upcoming activity reaches its start time. The card's status and CTA
   // come straight from the backend `activity_phase`; a student sitting on the wall when a test's
@@ -455,6 +411,18 @@ export function WallScreen(): JSX.Element {
       parent?.navigate('live-interactive-teaching', {
         screen: 'JoinSession',
         params: a.code ? { code: a.code } : undefined,
+      });
+      return;
+    }
+    // Feedback cards — the ported native (iOS) flows: 6 General, 7 Unit, 8 Subject.
+    // ⚠️ PLATFORM: iOS-only native flows; on Android useOpenFeedback shows the
+    // "isn't available" toast (same as before these were wired).
+    const feedbackParams = feedbackParamsForCard(a);
+    if (feedbackParams) {
+      // The flow is a native modal, so the wall never loses focus — refetch on close
+      // instead of relying on the focus effect.
+      void openFeedback(feedbackParams, {
+        onClosed: () => void qc.invalidateQueries({ queryKey: ['activitywall'] }),
       });
       return;
     }

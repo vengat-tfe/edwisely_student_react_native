@@ -6,6 +6,7 @@
 //
 
 import UIKit
+import NativeFeaturesCommon
 
 protocol CourseRegSectionGroupItemTableVCDelegate: AnyObject {
     func didReloadOfView(index: Int,subjectsList: [SubjectsList])

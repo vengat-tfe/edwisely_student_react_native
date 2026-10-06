@@ -253,7 +253,7 @@ export const IntroScreen = (): JSX.Element => {
             <Text style={styles.heroCourse}>{''}</Text>
           </View>
         </View>
-        <Text style={styles.heroEyebrow}>ASSESSMENT</Text>
+        <Text style={styles.heroEyebrow}>CURIOSITY ASSESSMENT</Text>
         <Text style={styles.heroTitle}>{data.name}</Text>
         <Text style={styles.heroTagline}>
           Don&rsquo;t answer — <Text style={styles.heroTaglineItalic}>ask</Text>. This assessment
@@ -329,7 +329,8 @@ export const IntroScreen = (): JSX.Element => {
             This is a <Text style={styles.warnTextBold}>timed, monitored</Text> test. The countdown
             starts when you open the passage and runs until you submit.{' '}
             <Text style={styles.warnTextBold}>There&rsquo;s no pause</Text> — end the assessment
-            when you&rsquo;re ready.
+            when you&rsquo;re ready. Leaving the app, switching tabs, or losing network is recorded,
+            and copying or pasting is blocked.
           </Text>
         </View>
 

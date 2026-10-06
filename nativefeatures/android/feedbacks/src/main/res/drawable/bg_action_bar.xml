@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain white. This used to be a brand-colour → white gradient; the app's own headers are flat,
+     and under the white status bar the fade read as a stray coloured band. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/white" />
+</shape>
