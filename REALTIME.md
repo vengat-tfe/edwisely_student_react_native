@@ -95,6 +95,27 @@ means messages were missed. Because reads are cache-first (`staleTime:0`), that 
 runs in the background with the old data still on screen — no loader, no flicker — and
 `<StaleBanner>` covers a refetch failure. The seam already **dedupes on `event_id`**.
 
+## Presence (who is subscribed right now)
+
+Pass **`onPresence`** to `useRealtimeSubscription` (or `realtime.subscribe`) to get Centrifugo's
+native presence for that channel: the **de-duplicated list of `user` ids** subscribed right now
+(one person on two devices counts once). Being subscribed **is** being present — there is no
+join/leave call. The seam takes a fresh `presence()` snapshot on every (re)subscribe — so a
+join/leave missed while disconnected can't leave the roster drifted — then updates on each
+`join` / `leave`. It always hands you the **full** list: replace your set, don't merge.
+
+```tsx
+useRealtimeSubscription(intent, {
+  onEvent: (e) => apply(e),
+  onPresence: (userIds) => setOnline(new Set(userIds.map(Number))), // ids arrive as strings
+});
+```
+
+Opt-in and free for everyone else: the snapshot call is made only for channels with a
+`onPresence` subscriber. On a namespace without presence enabled the snapshot fails (logged as
+`SOCKET: presence snapshot failed`) and `onPresence` never fires. Used by the case-study group
+chat's "in the room" dots (CS-36).
+
 ## Lifecycle (already wired — don't re-wire)
 
 Connect is driven by **"authenticated session present + app foreground,"** NOT the login

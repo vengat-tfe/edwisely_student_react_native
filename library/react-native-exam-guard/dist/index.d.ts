@@ -226,6 +226,14 @@ export function onGuidedAccessChange(listener: (active: boolean) => void): () =>
  */
 export function requestExamAdmin(): void;
 
+/**
+ * Block screen capture on its own — no kiosk, no back-button lock, no monitoring (unlike
+ * `<ExamSessionGuard>`). `true` when the screen appears, `false` when it goes away.
+ * Captures come out black on both platforms. ⚠️ PLATFORM: Android — FLAG_SECURE (official).
+ * iOS — undocumented secure-text-field container technique; verify on each major iOS, on a device.
+ */
+export function setScreenCaptureBlocked(blocked: boolean): void;
+
 // ── Violation event bus ───────────────────────────────────────────────────
 
 export interface ViolationEventBus {

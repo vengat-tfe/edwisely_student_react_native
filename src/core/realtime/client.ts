@@ -16,11 +16,14 @@ import {
   type ConnectingContext,
   type DisconnectedContext,
   type ErrorContext,
+  type JoinContext,
+  type LeaveContext,
   type PublicationContext,
   type ServerPublicationContext,
   type SubscribedContext,
   type Subscription,
   type SubscriptionErrorContext,
+  SubscriptionState,
 } from 'centrifuge';
 
 import { ApiError } from '@core/api';
@@ -66,6 +69,8 @@ interface ChannelEntry {
   sub: Subscription;
   handlers: Set<SubscriptionHandlers>;
   seen: Set<string>;
+  /** Presence: Centrifugo client id → user id, for everyone subscribed to this channel. */
+  presence: Map<string, string>;
   lastVersion?: number;
   epoch?: string;
 }
@@ -180,7 +185,13 @@ class RealtimeClientImpl implements RealtimeClient {
             return (await realtimeApi.subscriptionToken(intent)).token;
           },
         });
-        const created: ChannelEntry = { channel, sub, handlers: new Set(), seen: new Set() };
+        const created: ChannelEntry = {
+          channel,
+          sub,
+          handlers: new Set(),
+          seen: new Set(),
+          presence: new Map(),
+        };
         this.channels.set(channel, created);
         sub.on('subscribing', () => slog('subscribing …', { channel }));
         sub.on('publication', (ctx: PublicationContext) => {
@@ -212,6 +223,20 @@ class RealtimeClientImpl implements RealtimeClient {
           });
           // Reconnect that couldn't recover missed messages → reconcile from REST.
           if (ctx.wasRecovering && !ctx.recovered) this.gap(created);
+          // Presence: take a fresh snapshot on EVERY (re)subscribe, so a join/leave missed while
+          // disconnected can't leave the roster drifted.
+          this.refreshPresence(created);
+        });
+        // Live presence changes (namespace runs join_leave + force_push_join_leave).
+        sub.on('join', (ctx: JoinContext) => {
+          created.presence.set(ctx.info.client, ctx.info.user);
+          slog('👤 JOIN', { channel, user: ctx.info.user });
+          this.emitPresence(created);
+        });
+        sub.on('leave', (ctx: LeaveContext) => {
+          created.presence.delete(ctx.info.client);
+          slog('👤 LEAVE', { channel, user: ctx.info.user });
+          this.emitPresence(created);
         });
         sub.on('unsubscribed', () => slog('unsubscribed', { channel }));
         sub.on('error', (ctx: SubscriptionErrorContext) => {
@@ -229,6 +254,11 @@ class RealtimeClientImpl implements RealtimeClient {
         return;
       }
       entry.handlers.add(h);
+      // A presence subscriber joining a channel that is ALREADY live (shared with another screen,
+      // or its 'subscribed' fired before we were added) still needs a snapshot right away.
+      if (h.onPresence && entry.sub.state === SubscriptionState.Subscribed) {
+        this.refreshPresence(entry);
+      }
     })();
 
     return () => {
@@ -281,6 +311,44 @@ class RealtimeClientImpl implements RealtimeClient {
       });
       this.gap(entry);
     }
+  }
+
+  /** Hand every presence subscriber the current, de-duplicated user list. */
+  private emitPresence(entry: ChannelEntry): void {
+    const users = [...new Set(entry.presence.values())].filter((u) => u !== '');
+    entry.handlers.forEach((hnd) => {
+      try {
+        hnd.onPresence?.(users);
+      } catch (err) {
+        slog('onPresence handler threw', err);
+      }
+    });
+  }
+
+  /** Replace the presence map with a server snapshot — only if someone on the channel wants it. */
+  private refreshPresence(entry: ChannelEntry): void {
+    if (![...entry.handlers].some((hnd) => hnd.onPresence)) return;
+    entry.sub
+      .presence()
+      .then((res) => {
+        entry.presence = new Map(
+          Object.entries(res.clients).map(([clientId, info]) => [clientId, info.user]),
+        );
+        // Log the raw user ids (not just a count) — a consumer mapping them to its own ids (e.g.
+        // case-study student ids) needs to see their exact format when the roster looks wrong.
+        slog('👥 PRESENCE snapshot', {
+          channel: entry.channel,
+          connections: entry.presence.size,
+          users: [...new Set(entry.presence.values())],
+        });
+        this.emitPresence(entry);
+      })
+      .catch((err: unknown) =>
+        slog('presence snapshot failed (presence not enabled for this channel?)', {
+          channel: entry.channel,
+          error: err instanceof Error ? err.message : pj(err),
+        }),
+      );
   }
 
   private gap(entry: ChannelEntry): void {
