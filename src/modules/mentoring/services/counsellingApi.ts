@@ -142,7 +142,8 @@ interface MeDTO {
 // ── mappers ─────────────────────────────────────────────────────────
 const mapCounsellor = (d: CounsellorDTO): Counsellor => ({
   id: String(d.id),
-  name: d.name,
+  // Counsellors are shown as "Dr. <name>" everywhere; mentors keep their plain name.
+  name: /^dr\.?\s/i.test(d.name.trim()) ? d.name.trim() : `Dr. ${d.name.trim()}`,
   avatar: initialsFromName(d.name),
   title: d.title,
   focusAreas: d.focusAreas,

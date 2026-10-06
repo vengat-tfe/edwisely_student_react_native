@@ -13,14 +13,14 @@ import { SlotPicker } from './SlotPicker';
 
 export const RescheduleSheet = ({
   meeting,
-  mentorLast,
+  mentorName,
   slots,
   insets,
   onClose,
   onSubmit,
 }: {
   meeting: Meeting;
-  mentorLast: string;
+  mentorName: string;
   slots: MentorSlotDay[];
   insets: EdgeInsets;
   onClose: () => void;
@@ -65,7 +65,7 @@ export const RescheduleSheet = ({
       </View>
 
       <Text style={styles.label}>Choose a new time</Text>
-      <SlotPicker sel={sel} onSel={setSel} slots={slots} mentorLast={mentorLast} />
+      <SlotPicker sel={sel} onSel={setSel} slots={slots} mentorName={mentorName} />
 
       <Text style={[styles.label, { marginTop: 16 }]}>Add a note (optional)</Text>
       <TextInput

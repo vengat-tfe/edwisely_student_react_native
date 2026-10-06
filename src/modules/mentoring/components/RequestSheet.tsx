@@ -12,13 +12,13 @@ import { Icon, Sheet, inputStyle } from './atoms';
 import { SlotPicker } from './SlotPicker';
 
 export const RequestSheet = ({
-  mentorLast,
+  mentorName,
   slots,
   insets,
   onClose,
   onSubmit,
 }: {
-  mentorLast: string;
+  mentorName: string;
   slots: MentorSlotDay[];
   insets: EdgeInsets;
   onClose: () => void;
@@ -31,7 +31,7 @@ export const RequestSheet = ({
   return (
     <Sheet
       title="Request a 1:1"
-      sub={`With Dr. ${mentorLast}`}
+      sub={`With ${mentorName}`}
       onClose={onClose}
       insets={insets}
       footer={
@@ -68,7 +68,7 @@ export const RequestSheet = ({
       />
 
       <Text style={[styles.label, { marginTop: 16 }]}>When works for you?</Text>
-      <SlotPicker sel={sel} onSel={setSel} slots={slots} mentorLast={mentorLast} />
+      <SlotPicker sel={sel} onSel={setSel} slots={slots} mentorName={mentorName} />
 
       <View style={styles.infoBox}>
         <Text style={styles.infoText}>

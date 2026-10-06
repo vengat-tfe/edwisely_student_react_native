@@ -14,12 +14,12 @@ export const SlotPicker = ({
   sel,
   onSel,
   slots,
-  mentorLast,
+  mentorName,
 }: {
   sel: SlotSelection | null;
   onSel: (sel: SlotSelection) => void;
   slots: MentorSlotDay[];
-  mentorLast: string;
+  mentorName: string;
 }): JSX.Element => {
   const [mode, setMode] = useState<'window' | 'slot'>('window');
 
@@ -92,13 +92,11 @@ export const SlotPicker = ({
         <View style={{ gap: 12 }}>
           <View style={styles.slotHint}>
             <Icon.calendar size={12} color={T.mutedSoft} />
-            <Text style={styles.slotHintText}>
-              Open slots from Dr. {mentorLast}&apos;s calendar
-            </Text>
+            <Text style={styles.slotHintText}>Open slots from {mentorName}&apos;s calendar</Text>
           </View>
           {slots.length === 0 ? (
             <Text style={styles.footNote}>
-              Dr. {mentorLast} hasn&apos;t opened any slots yet. Switch to{' '}
+              {mentorName} hasn&apos;t opened any slots yet. Switch to{' '}
               <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>Preferred window</Text>{' '}
               instead.
             </Text>

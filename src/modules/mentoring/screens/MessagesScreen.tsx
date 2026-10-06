@@ -192,7 +192,7 @@ export const MessagesScreen = (): JSX.Element => {
         <TextInput
           value={text}
           onChangeText={setText}
-          placeholder={`Message Dr. ${mentor.name.split(' ').slice(-1)[0]}…`}
+          placeholder={`Message ${mentor.name}…`}
           placeholderTextColor={T.mutedSoft}
           style={styles.input}
           multiline

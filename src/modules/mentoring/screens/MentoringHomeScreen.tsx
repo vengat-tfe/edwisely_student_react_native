@@ -712,7 +712,7 @@ export const MentoringHomeScreen = (): JSX.Element => {
       ) : null}
       {requestOpen ? (
         <RequestSheet
-          mentorLast={mentor.last}
+          mentorName={mentor.name}
           slots={slots}
           insets={insets}
           onClose={() => setRequestOpen(false)}
@@ -722,7 +722,7 @@ export const MentoringHomeScreen = (): JSX.Element => {
       {rescheduleMt ? (
         <RescheduleSheet
           meeting={rescheduleMt}
-          mentorLast={mentor.last}
+          mentorName={mentor.name}
           slots={slots}
           insets={insets}
           onClose={() => setRescheduleMt(null)}
@@ -925,7 +925,7 @@ const OverviewTab = ({
       ) : null}
 
       <View>
-        <SubHead label={`From Dr. ${mentor.last}`} />
+        <SubHead label={`From ${mentor.name}`} />
         <TextInput
           value={feedQuery}
           onChangeText={setFeedQuery}

@@ -108,7 +108,7 @@ export const TaskSheet = ({
           {tt.label}
         </Chip>
         <Chip bg={T.chip} color={T.muted}>
-          From Dr. {mentor.last}
+          From {mentor.name}
         </Chip>
       </View>
 
