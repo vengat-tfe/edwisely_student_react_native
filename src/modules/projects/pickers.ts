@@ -27,7 +27,7 @@ const IMG_FORMATS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif'];
  *  manager and the backend use. Dividing by 1024² instead showed a 5.08 MB pick as
  *  "4.81 MB", which read as the app corrupting the upload (#024). */
 const MB = 1e6;
-const toSize = (bytes?: number | null): string => {
+export const toSize = (bytes?: number | null): string => {
   if (!bytes || bytes <= 0) return '';
   if (bytes < 1000) return `${bytes} B`;
   if (bytes < MB) return `${Math.round(bytes / 1000)} KB`;

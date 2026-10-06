@@ -4,10 +4,11 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
-import { hideLoader, showAlert, showLoader, showToast } from '@core/utils';
+import { hideLoader, hideToast, showAlert, showLoader, showToast } from '@core/utils';
 
 import { prDerive, prStepClosed } from '../data/projects';
 import { useProjectActions, useProjectDetail } from '../hooks/useProjects';
+import { toSize } from '../pickers';
 import type { ProjFile, ProjectsStackParamList, Step } from '../types';
 import { FilePreview } from './sheets';
 import { Centered, useProjectsStatusBar } from './shared';
@@ -74,22 +75,47 @@ export const ProjectsSubmitScreen = (): JSX.Element => {
     },
     [],
   );
-  // Upload progress on the loader ("Uploading… 42%" → "Finishing…"). The shared loader has no
+  // Upload progress on the loader ("Uploading… 42%" over "44.1 MB of 105.0 MB" → "Finishing…"). The shared loader has no
   // "update label" call, so re-label the ALREADY-visible overlay: showLoader re-broadcasts with
   // the new label and the immediate hideLoader restores the reference count (the overlay stays
   // up because this screen's own showLoader above is still outstanding).
-  const lastPct = useRef(-1);
-  const relabel = (label: string): void => {
+  const lastLabel = useRef('');
+  const relabel = (label: string, detail?: string): void => {
     if (!loaderShown.current) return;
-    showLoader(label);
+    showLoader(label, detail);
     hideLoader();
   };
   const onUploadProgress = (sent: number, total: number): void => {
     const pct = total > 0 ? Math.min(100, Math.floor((sent / total) * 100)) : 0;
-    if (pct === lastPct.current) return; // only re-render the overlay when the % changes
-    lastPct.current = pct;
-    relabel(`Uploading… ${pct}%`);
+    // Same size format as the attachment card, so the two totals read identically.
+    const detail = `${toSize(Math.min(sent, total)) || '0 KB'} of ${toSize(total)}`;
+    const label = `Uploading… ${pct}%`;
+    if (label + detail === lastLabel.current) return; // only re-render when the text changes
+    lastLabel.current = label + detail;
+    relabel(label, detail);
   };
+  // The slow-connection toast stays up while the upload is stuck and goes away the moment the
+  // percentage moves again (or the upload ends).
+  const stalled = useRef(false);
+  const onUploadStallChange = (isStalled: boolean): void => {
+    if (isStalled === stalled.current) return;
+    stalled.current = isStalled;
+    if (isStalled) {
+      showToast(
+        'Your connection is slow or unstable. The upload will continue — keep the app open.',
+        { persistent: true },
+      );
+    } else hideToast();
+  };
+  const clearStallToast = (): void => {
+    if (stalled.current) onUploadStallChange(false);
+  };
+  useEffect(
+    () => () => {
+      if (stalled.current) hideToast();
+    },
+    [],
+  );
 
   if (!p || !step) return <Centered loading />;
 
@@ -141,7 +167,7 @@ export const ProjectsSubmitScreen = (): JSX.Element => {
         onBack={() => navigation.goBack()}
         onSubmit={({ files, text, late }) => {
           const title = `${p.title} – ${step.title}`.slice(0, 180);
-          lastPct.current = -1;
+          lastLabel.current = '';
           // Hold a loader from the tap through the freshness check AND the whole upload (the
           // mutation's own loader nests inside it), so there's no flicker between the two.
           showLoader('Submitting…');
@@ -155,16 +181,21 @@ export const ProjectsSubmitScreen = (): JSX.Element => {
                       abstract: text,
                       files,
                       onProgress: onUploadProgress,
+                      onStallChange: onUploadStallChange,
                       onFinishing: () => relabel('Finishing…'),
                     })
                     .then(() => {
+                      clearStallToast();
                       navigation.goBack();
                       showToast(late ? 'Submitted (late)' : 'Step submitted');
                     })
                 : undefined,
             )
             .catch(() => undefined)
-            .finally(hideLoader);
+            .finally(() => {
+              clearStallToast();
+              hideLoader();
+            });
         }}
       />
       <FilePreview

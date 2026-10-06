@@ -16,24 +16,37 @@ const VISIBLE_MS = 2400;
 
 export const ToastHost = (): JSX.Element | null => {
   const insets = useSafeAreaInsets();
-  const [toast, setToast] = useState<{ text: string; n: number; position: ToastPosition } | null>(
-    null,
-  );
+  const [toast, setToast] = useState<{
+    text: string;
+    n: number;
+    position: ToastPosition;
+    persistent: boolean;
+  } | null>(null);
   const opacity = useRef(new Animated.Value(0)).current;
   const counter = useRef(0);
 
   useEffect(() => {
-    setToastHandler((message, position) => {
+    setToastHandler((message, position, persistent) => {
+      if (message === null) {
+        // hideToast(): fade the current one out.
+        Animated.timing(opacity, { toValue: 0, duration: 220, useNativeDriver: true }).start(
+          ({ finished }) => {
+            if (finished) setToast(null);
+          },
+        );
+        return;
+      }
       counter.current += 1;
-      setToast({ text: message, n: counter.current, position });
+      setToast({ text: message, n: counter.current, position, persistent });
     });
     return () => setToastHandler(null);
-  }, []);
+  }, [opacity]);
 
   useEffect(() => {
-    if (!toast) return;
+    if (!toast) return undefined;
     opacity.setValue(0);
     Animated.timing(opacity, { toValue: 1, duration: 180, useNativeDriver: true }).start();
+    if (toast.persistent) return undefined; // stays until hideToast() or the next toast
     const id = setTimeout(() => {
       Animated.timing(opacity, { toValue: 0, duration: 220, useNativeDriver: true }).start(
         ({ finished }) => {

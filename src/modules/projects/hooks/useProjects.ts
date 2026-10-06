@@ -170,6 +170,7 @@ export const useProjectActions = (projectId: string | null) => {
       abstract: string;
       files: ProjFile[];
       onProgress?: UploadProgress;
+      onStallChange?: (stalled: boolean) => void;
       onFinishing?: () => void;
     }) =>
       submitCheckpointMultipart({
@@ -179,6 +180,7 @@ export const useProjectActions = (projectId: string | null) => {
         abstract: v.abstract,
         files: v.files,
         onProgress: v.onProgress,
+        onStallChange: v.onStallChange,
         onFinishing: v.onFinishing,
       }),
     onSuccess: invalidate(kDetail, kList), // step state + list progress/marks

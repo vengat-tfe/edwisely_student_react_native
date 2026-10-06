@@ -41,6 +41,10 @@ const isRemote = (uri?: string): boolean => /^https?:\/\//i.test(uri ?? '');
 /** Upload progress: bytes sent so far out of the total for all NEW files. */
 export type UploadProgress = (sentBytes: number, totalBytes: number) => void;
 
+/** No bytes have gone out for this long while a part is being sent → the connection is slow or
+ *  has dropped. Only the network PUT is watched, not the local chunk copy between parts. */
+const STALL_MS = 6000;
+
 /** These endpoints return `status` as a STRING over HTTP 200 ("200" | "400" | "500"), which the
  *  shared client treats as success — so check it here and surface the backend's message
  *  (e.g. "'x.mp4' exceeds the 10 MB per-file limit for this checkpoint."). */
@@ -80,9 +84,20 @@ const putPart = async (
   url: string,
   fileUri: string,
   onSent: (bytes: number) => void,
+  onStallChange?: (stalled: boolean) => void,
 ): Promise<string> => {
   let lastErr: unknown;
+  // onStallChange(true) once per stall; bytes flowing again → onStallChange(false). Kept across
+  // retries, so a retry that gets going clears a stall raised by the attempt before it.
+  let stalled = false;
   for (let attempt = 1; attempt <= MAX_PART_ATTEMPTS; attempt++) {
+    let lastSentAt = Date.now();
+    const watchdog = setInterval(() => {
+      if (!stalled && Date.now() - lastSentAt >= STALL_MS) {
+        stalled = true;
+        onStallChange?.(true);
+      }
+    }, 1000);
     try {
       const task = FileSystem.createUploadTask(
         url,
@@ -93,7 +108,14 @@ const putPart = async (
           // No Authorization / Content-Type: the presigned URL's signature must stand as-is.
           headers: {},
         },
-        (p) => onSent(p.totalBytesSent),
+        (p) => {
+          lastSentAt = Date.now();
+          if (stalled) {
+            stalled = false;
+            onStallChange?.(false);
+          }
+          onSent(p.totalBytesSent);
+        },
       );
       const res = await task.uploadAsync();
       if (!res) throw new Error('Upload cancelled');
@@ -107,6 +129,8 @@ const putPart = async (
       lastErr = e;
       onSent(0);
       if (attempt < MAX_PART_ATTEMPTS) await delay(RETRY_BASE_MS * attempt);
+    } finally {
+      clearInterval(watchdog);
     }
   }
   throw lastErr;
@@ -140,6 +164,7 @@ const uploadParts = async (
   initiated: RawMultipartFile[],
   partSize: number,
   onProgress?: UploadProgress,
+  onStallChange?: (stalled: boolean) => void,
 ): Promise<RawMultipartUploadedFile[]> => {
   const totalBytes = locals.reduce((n, f) => n + f.bytes, 0);
   let doneBytes = 0;
@@ -164,8 +189,11 @@ const uploadParts = async (
       // A single-part file streams straight from its own path — no copy, no JS memory.
       const src = needed === 1 ? local.uri : await sliceToTempFile(local.uri, offset, length);
       try {
-        const etag = await putPart(presigned, src, (sent) =>
-          onProgress?.(doneBytes + Math.min(sent, length), totalBytes),
+        const etag = await putPart(
+          presigned,
+          src,
+          (sent) => onProgress?.(doneBytes + Math.min(sent, length), totalBytes),
+          onStallChange,
         );
         parts.push({ part_number: p, etag });
       } catch {
@@ -202,6 +230,9 @@ export const submitCheckpointMultipart = async (args: {
   abstract: string;
   files: ProjFile[];
   onProgress?: UploadProgress;
+  /** true when the upload stops moving for a while (slow or unstable connection), false once
+   *  bytes are flowing again. */
+  onStallChange?: (stalled: boolean) => void;
   /** Called once the bytes are up and the backend is finalising. */
   onFinishing?: () => void;
 }): Promise<RawSubmitResult> => {
@@ -262,7 +293,13 @@ export const submitCheckpointMultipart = async (args: {
 
   try {
     // 2. bytes → S3, 3. complete
-    const uploaded = await uploadParts(locals, init.files, init.part_size, args.onProgress);
+    const uploaded = await uploadParts(
+      locals,
+      init.files,
+      init.part_size,
+      args.onProgress,
+      args.onStallChange,
+    );
     args.onFinishing?.();
     return await complete(uploaded);
   } catch (e) {
