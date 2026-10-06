@@ -14,10 +14,12 @@
 // group's chat), connection + per-channel token refresh, automatic history recovery after a
 // reconnect, and event de-duplication on `event_id`.
 //
-// What the seam does NOT cover yet is PRESENCE (the green "in the room" dots) — Centrifugo has
-// native presence + join/leave, but `RealtimeClient` exposes no API for it. That's Phase 2;
-// `presenceActive` is accepted and logged but inert until then, and the dots stay force-green
-// in the screen exactly as they were.
+// PRESENCE (the green "in the room" dots, CS-36) is Centrifugo-native: being subscribed to the
+// group channel IS being present. The seam's `onPresence` hands back the de-duplicated list of
+// subscribed user ids (snapshot on every (re)subscribe, then each join/leave); this hook converts
+// them to student ids. The channel is subscribed on the group-phase screens (waiting + chat), so a
+// teammate shows green while they have the case study open in the group phase, and grey once
+// they leave it (close the screen, background the app past the socket, or go offline).
 //
 // The hook stays deliberately "dumb" — it fans the envelope out by `type` and forwards raw
 // payloads; all interpretation lives in CaseStudyScreen.
@@ -102,12 +104,6 @@ export interface GroupCreditsPayload {
   [key: string]: unknown;
 }
 
-/** Retained for Phase 2 (native Centrifugo presence). Nothing publishes this today. */
-export interface PresencePayload {
-  student_ids?: number[];
-  [key: string]: unknown;
-}
-
 interface Callbacks {
   onGroupResponse: (data: GroupResponsePayload) => void;
   onGroupMessage?: (data: GroupMessagePayload) => void;
@@ -119,8 +115,11 @@ interface Callbacks {
    * `onConnect` refetch, which fired on every socket connect.
    */
   onGap?: () => void;
-  /** Phase 2 — inert until the seam exposes Centrifugo presence. */
-  onPresence?: (data: PresencePayload, event?: string) => void;
+  /**
+   * CS-36: the student ids subscribed to the group channel right now (Centrifugo presence — the
+   * `user` of each connection is the student id). Full list every time; replace, don't merge.
+   */
+  onPresence?: (studentIds: number[]) => void;
 }
 
 /**
@@ -129,14 +128,8 @@ interface Callbacks {
  * Pass `groupId = null` to subscribe nothing (individual/solo phases, ended case studies).
  * The Centrifugo connection itself is app-wide and owned by `@core/realtime` — this only
  * joins/leaves one channel.
- *
- * @param presenceActive Phase 2 placeholder — see the file header.
  */
-export function useCaseStudySocket(
-  groupId: number | null,
-  callbacks: Callbacks,
-  presenceActive = false,
-): void {
+export function useCaseStudySocket(groupId: number | null, callbacks: Callbacks): void {
   // Intent, never a channel string — the backend builds and authorizes the channel. Null
   // gates the subscription off entirely.
   const intent: SubIntent | null =
@@ -155,10 +148,8 @@ export function useCaseStudySocket(
       featureId: CASE_STUDY_FEATURE_ID,
       scope: 'group',
       activityId: groupId,
-      // Phase 2 marker — makes it obvious in the logs that presence is requested but not wired.
-      presenceRequested: presenceActive,
     });
-  }, [groupId, presenceActive]);
+  }, [groupId]);
 
   useRealtimeSubscription(intent, {
     onEvent: (e: RealtimeEnvelope) => {
@@ -191,6 +182,12 @@ export function useCaseStudySocket(
     onGap: () => {
       logger.debug('[cs-socket] ↳ gap — reconciling from viewGroupDetails');
       callbacks.onGap?.();
+    },
+    // CS-36: presence — the seam's user ids are student ids as STRINGS; coerce, drop anything else.
+    onPresence: (userIds: string[]) => {
+      const ids = userIds.map(Number).filter((n) => Number.isFinite(n));
+      logger.debug('[cs-presence] online', { ids });
+      callbacks.onPresence?.(ids);
     },
     onError: (err) => logger.debug('[cs-socket] ✗ subscription error', { err }),
   });

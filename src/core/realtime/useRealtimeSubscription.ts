@@ -32,6 +32,12 @@ export const useRealtimeSubscription = <P = unknown>(
       const unsubscribe = realtime.subscribe<P>(intent, {
         onEvent: (e) => hRef.current.onEvent(e),
         onGap: () => hRef.current.onGap?.(),
+        onSubscribed: () => hRef.current.onSubscribed?.(),
+        // Only forward presence when the screen asked for it — the client fetches a presence
+        // snapshot solely for channels with a presence subscriber, so other screens pay nothing.
+        ...(handlers.onPresence
+          ? { onPresence: (ids: string[]) => hRef.current.onPresence?.(ids) }
+          : {}),
         onError: (err) => hRef.current.onError?.(err),
       });
       return unsubscribe;

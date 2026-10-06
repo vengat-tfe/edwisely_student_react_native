@@ -56,6 +56,15 @@ export interface SubscriptionHandlers<P = unknown> {
    * subscription — so read the REST status once here. Do NOT poll from this.
    */
   onSubscribed?: () => void;
+  /**
+   * Live presence on this channel (Centrifugo native presence): the de-duplicated list of `user`
+   * ids subscribed RIGHT NOW — one person on two devices counts once. Fires with a fresh snapshot
+   * after every (re)subscribe, then again on every join / leave. Being subscribed IS being present
+   * (nothing to join/leave explicitly). Optional and additive: only screens that pass it trigger
+   * the snapshot call; on a channel without presence enabled the snapshot fails (logged) and this
+   * simply never fires.
+   */
+  onPresence?: (userIds: string[]) => void;
   onError?: (err: unknown) => void;
 }
 

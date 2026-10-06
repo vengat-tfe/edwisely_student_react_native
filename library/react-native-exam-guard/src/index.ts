@@ -41,6 +41,11 @@ export {
   onGuidedAccessChange,
 } from './utils/requestPermissions';
 
+// Block screen capture on its own (no kiosk, no back-button lock, no monitoring) — for screens
+// that shouldn't be screenshotted but aren't exams. Captures come out black on both platforms
+// (⚠️ iOS via an undocumented secure-container technique). See utils/screenCapture.ts.
+export { setScreenCaptureBlocked } from './utils/screenCapture';
+
 // Advanced: access the violation bus directly for custom integrations
 export { violationBus } from './utils/ViolationEventBus';
 
