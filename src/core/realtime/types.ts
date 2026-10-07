@@ -23,7 +23,8 @@ export type SubScope = 'activity' | 'student' | 'feature' | 'ticket' | 'group';
  */
 export interface SubIntent {
   /** Required for every scope EXCEPT 'ticket' (judge0 has a fixed namespace). */
-  featureId?: number;
+  // 'mentoring' is a literal namespace, not a numeric features.id row.
+  featureId?: number | string;
   scope: SubScope;
   activityId?: number; // required for scope 'activity' | 'student'
   studentId?: number; // required for scope 'student'

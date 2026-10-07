@@ -1,6 +1,8 @@
 // Weekly Timetable data model. DTOs mirror the getTimetable response 1:1; the
 // view-models below are what the screen renders (lectures grouped into period
 // slots so a shared time shows ONE step indicator with stacked cards).
+import type { MentoringCalendarEvent } from '@modules/mentoring';
+
 import type { ToneKey } from './theme';
 
 // ── API DTOs (source of truth = the saved Postman response bodies) ──
@@ -116,6 +118,8 @@ export interface DayVM {
   displayText: string;
   classCount: number;
   slots: PeriodSlot[];
+  /** Mentor meetings the student added to their calendar, falling on this date. */
+  meetings: MentoringCalendarEvent[];
 }
 
 export type TimetableStackParamList = {

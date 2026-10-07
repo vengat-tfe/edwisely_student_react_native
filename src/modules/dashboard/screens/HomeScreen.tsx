@@ -84,6 +84,7 @@ const ROUTE: Record<string, string> = {
   quizzes: 'practice-tests',
   profile: 'profile',
   help: 'help',
+  mentoring: 'mentoring',
   // "Join code" quick action + the Engage "Live interactive learning" drawer item open Live
   // Interactive Teaching at its JoinSession (code/QR entry). There's no direct-to-lobby deep link:
   // the lobby/live screens need a validated session (LiveJoinParams from validateCode), so the

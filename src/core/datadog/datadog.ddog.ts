@@ -116,7 +116,7 @@ const datadogDdog: DatadogSeam = {
           // Record-on-error for Session Replay — the mobile analog of web's `beforeSend` hook:
           // every RUM error event starts SR recording for the current session (idempotent). Returns
           // the event unchanged (pure side-effect, never drops events).
-          errorEventMapper: (event: unknown) => {
+          errorEventMapper: (event) => {
             srStartRecording();
             return event;
           },
