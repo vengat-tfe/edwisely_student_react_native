@@ -9,6 +9,7 @@ export {
   showConfirm,
   showToast,
   setToastHandler,
+  hideToast,
   setDialogHandler,
   secondsUntilIST,
 } from './alert';

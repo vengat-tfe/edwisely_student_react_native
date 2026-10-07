@@ -24,7 +24,7 @@ detect cheating attempts. It has **three parts**:
 
 | Capability                                                                      | Android                                                                                              | iOS                                                                                               |
 | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Block screenshots / recording                                                   | ✅ `FLAG_SECURE` (screen goes black in captures)                                                     | ✅ secure-window + screen-recording detection                                                     |
+| Block screenshots / recording                                                   | ✅ `FLAG_SECURE` (screen goes black in captures)                                                     | ✅ app content hosted in a secure text field's container → captures black (⚠️ undocumented)       |
 | Kiosk / app lock                                                                | ✅ **Lock-Task (screen pinning) via Device Admin** — the app pins to the screen                      | ⚠️ **Guided Access** — user-enabled (Settings + triple-click); the OS has no app-triggerable lock |
 | Grant the lockdown permission                                                   | ✅ **programmatic** — `requestExamAdmin()` fires the system "Activate device admin" dialog (one tap) | ❌ **not possible** — Guided Access is manual; app can only _instruct_ + _check_                  |
 | Check lockdown permission                                                       | ✅ `isDeviceAdminActive`                                                                             | ✅ `isGuidedAccessEnabled` (true once a Guided Access **session is active**)                      |
@@ -110,6 +110,13 @@ What this project already set up for it (`app.config.ts`):
 
 ## 4. Public API (import from `'react-native-exam-guard'`)
 
+> **Capture-block without an exam:** `setScreenCaptureBlocked(true/false)` engages only the
+> secure-window switch — for screens that mustn't be screenshotted but aren't exams (the
+> case-study chat uses it, focus-scoped). Don't wrap such screens in `<ExamSessionGuard>`: its
+> screen guard also swallows the Android hardware back button. Captures come out **black on both
+> platforms**: Android via `FLAG_SECURE`; iOS via the secure-container technique in the
+> "Local deviations" list below (read its "Don't repeat" note before changing it).
+
 ```ts
 import {
   runPreFlightCheck, // () => Promise<{ passed: boolean; failures: PreFlightFailure[] }>
@@ -119,6 +126,7 @@ import {
   ViolationBanner, // optional live-alert UI component
   onGuidedAccessChange, // iOS: subscribe to Guided Access SESSION start/end (instant, no polling)
   violationBus, // advanced: subscribe to violations directly
+  setScreenCaptureBlocked, // (blocked) => void — capture-block ONLY (no kiosk / back-lock / monitors)
 } from 'react-native-exam-guard';
 
 import type {
@@ -354,6 +362,28 @@ manual bit is `NSFaceIDUsageDescription` in `app.config.ts`.
 
 A wholesale folder copy silently reverts these. Additions are easy to spot in a merge; the
 **suppression list is a deletion of behaviour**, so nothing fails to tell you it came back.
+
+- **`setScreenCaptureBlocked`** (`src/utils/screenCapture.ts`, exported from `src/index.ts`, typed in
+  `dist/index.d.ts`) — capture-block with no kiosk / back-lock / monitors (case-study chat, CS-25).
+- **iOS `enableSecureWindow` rewrite** (`ios/ExamGuardNative.mm`, 2026-10) — upstream only added an
+  unattached secure `UITextField`, which let screenshots through. Ours takes the secure field's
+  private content container (`_UITextLayoutCanvasView` on iOS 15+; still present in iOS 27 —
+  checked in the iOS 27 runtime's UIKit), installs it as a real SUBVIEW of the app window's
+  `rootViewController.view`, and moves the root's content views inside it (re-checked on every
+  enable, since RN can re-attach its surface view). `secureTextEntry` on/off then switches
+  protection → screenshots/recordings black, like Android. Process-wide statics; the app
+  delegate's window (never a dev overlay window). Bails out harmlessly if the container class isn't
+  found. Native → `prebuild --clean` + rebuild; verify on each major iOS on a real device.
+
+**Don't repeat (tried 2026-10-06, reverted):** making iOS screenshots black by moving the **key
+window's layer** inside a secure `UITextField`'s canvas (the ScreenProtectorKit technique) DOES
+blank screenshots — but UIKit derives `subviews` from the layer tree, so with the field added as a
+subview of that same window the hierarchy becomes a CYCLE (window → field → canvas → window …).
+Anything that walks the views recurses forever: `react-native-keyboard-controller`'s
+`UIView.findFirstResponder()` stack-overflowed (`EXC_BAD_ACCESS code=2`) the moment the keyboard
+opened. Any future attempt must protect a CONTENT view (e.g. re-parent the RN root view into the
+secure canvas view as a real subview) — never the window's own layer — and be device-tested with
+the keyboard, modals and navigation before shipping.
 
 - Our student-app additions: `KioskGuard` re-assert / `disableKiosk` / `onLockdownLost*` /
   `isExamEnding`, `requestExamAdmin`, `KIOSK_DISABLED` (preserved through the July 2026 sync).

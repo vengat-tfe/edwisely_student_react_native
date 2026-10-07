@@ -13,6 +13,7 @@
  */
 export { realtime } from './client';
 export { useRealtimeSubscription } from './useRealtimeSubscription';
+export { useRealtimeChannel } from './useRealtimeChannel';
 export { useRealtimeLifecycle } from './lifecycle';
 export type {
   RealtimeClient,

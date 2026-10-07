@@ -99,6 +99,8 @@ export interface FacultyItem {
   unitId?: number | null;
   /** Subject Feedback (feature 8): subjects_list — the subjects/faculty to rate. */
   feedbackSubjects?: FeedbackSubject[];
+  /** True when this activity is already in My Planner (from faculty_feed `in_planner`) → ✓ not +. */
+  inPlanner?: boolean;
 }
 
 export interface Course {

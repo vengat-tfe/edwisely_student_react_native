@@ -28,6 +28,7 @@ import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-
 // mounted in AppProviders).
 import { KeyboardAvoidingView, KeyboardEvents } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { setScreenCaptureBlocked } from 'react-native-exam-guard';
 
 import { normalizeError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
@@ -69,7 +70,6 @@ import {
   type GroupResponsePayload,
   type GroupMessagePayload,
   type MemberStatusPayload,
-  type PresencePayload,
 } from '../hooks/useCaseStudySocket';
 import { Icon } from '../Icons';
 import { insertedRun, useClipboardCache } from '../pasteGuard';
@@ -779,17 +779,17 @@ export const CaseStudyScreen = (): JSX.Element => {
   // (before the first event, or completed-before students if the backend doesn't replay on
   // connect). Resets on screen remount; gd seeds it until socket events arrive.
   const [socketStatus, setSocketStatus] = useState<Record<number, string>>({});
-  // ── presence: who is CURRENTLY in the group chat (green dots) ──
-  // Fed by the socket `presence` event, which carries the FULL online list for the group on
-  // every change — so we replace the set wholesale rather than patching it. Empty until the
-  // first broadcast lands (everyone renders grey), which is correct: we don't know yet.
-  // `_presentIds` is intentionally unused while the dots are forced green (see the IN THE ROOM
-  // block) — the setter stays wired so presence events are still recorded for the revert.
+  // ── presence: which teammates have the case study open right now (green dots, CS-36) ──
+  // Centrifugo-native presence on the group channel, via the realtime seam: a full list of online
+  // student ids on every (re)subscribe and every join/leave — so the set is replaced wholesale.
+  // Empty until the first snapshot lands (everyone renders grey), which is correct: unknown yet.
+  // `_presentIds` is unused while the dots are forced green (see the IN THE ROOM block) — the
+  // setter stays wired so presence keeps being recorded/logged for when live dots are restored.
   const [_presentIds, setPresentIds] = useState<Set<number>>(() => new Set());
   const statusOf = (m: { student_id?: number; assignment_status: string }): string =>
     (m.student_id != null ? socketStatus[m.student_id] : undefined) ?? m.assignment_status;
 
-  // Per-member completion (keyed by name to match c.groupMembers in the gate UI).
+  // Per-member completion (keyed by name to match teamList in the gate UI).
   // Status comes from statusOf() (socket-first) — NOT your_rubric_exists, which is only
   // true for the current user / once an evaluation is generated, so it under-reports
   // teammates who have actually finished their individual phase.
@@ -825,6 +825,10 @@ export const CaseStudyScreen = (): JSX.Element => {
         name: g.name,
         role: c?.roles.find((r) => r.id === g.roleId)?.name ?? '',
       }));
+  // CS-24: how many students are in the group — the live roster first; if it hasn't loaded, the
+  // size viewGroupDetails reports (the actual group, else the configured size). Never the picker
+  // list's (always empty) team.
+  const groupSize = teamList.length || gd?.group_size || gd?.assignment_group_size || 0;
 
   const [iConvId, setIConvId] = useState<string | null>(null);
   const [groupSubmitted, setGroupSubmitted] = useState(false);
@@ -1136,6 +1140,21 @@ export const CaseStudyScreen = (): JSX.Element => {
     };
   }, []);
 
+  // CS-25: no screenshots / screen recording while a chat (individual or group) is on screen.
+  // Uses the exam-guard library's capture-block ON ITS OWN — <ExamSessionGuard> would also lock the
+  // Android back button and run exam monitoring, which a chat must not do. Focus-scoped: released
+  // when the chat phase ends or the screen loses focus/unmounts, so nothing else is affected.
+  // ⚠️ PLATFORM: captures come out black on both — Android via FLAG_SECURE (official API); iOS via
+  // the library's undocumented secure-container technique (native; verify on a real device, not
+  // the Simulator's own screenshot).
+  useFocusEffect(
+    useCallback(() => {
+      if (phase !== 'individual' && phase !== 'group') return undefined;
+      setScreenCaptureBlocked(true);
+      return () => setScreenCaptureBlocked(false);
+    }, [phase]),
+  );
+
   // ── 1s countdown tick (timer derives from start_date / expiry_date) ──
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -1224,235 +1243,150 @@ export const CaseStudyScreen = (): JSX.Element => {
     });
   }, [phase, isSolo, gd?.group_id, socketGroupId]);
 
-  useCaseStudySocket(
-    socketGroupId,
-    {
-      onGroupResponse: (data: GroupResponsePayload) => {
-        // Content can arrive in `response` (AI replies) or `text` (member messages) — read both.
-        logger.debug('debug log - data', { data });
-        const text =
-          (typeof data.response === 'string' && data.response.trim()) ||
-          (typeof data.text === 'string' && data.text.trim()) ||
-          '';
-        // ai_involved === false ⇒ a member (teammate OR our own) message. Identify the sender
-        // by student_id (reliable) and fall back to display name. The room broadcast includes
-        // the sender: our OWN message goes through appendOwnEcho (#14 — confirms the optimistic
-        // copy on this device, renders it when sent from another device); teammates' render.
-        // A member message never touches the AI typing indicator or credits → return early.
-        if (data.ai_involved === false) {
-          const fromName = typeof data.name === 'string' ? data.name : '';
-          const isOwn =
-            typeof data.student_id === 'number'
-              ? data.student_id === me?.student_id
-              : fromName === myName;
-          const who =
-            fromName || members.find((m) => m.student_id === data.student_id)?.name || 'Teammate';
-          if (text && isOwn) {
-            setGMsgs((prev) => appendOwnEcho(prev, text, data.id));
-          } else if (text) {
-            setGMsgs((prev) =>
-              appendUnique(prev, { from: 'member', who, text, id: data.id, at: Date.now() }),
-            );
-          }
-          return;
-        }
-        // Otherwise it's the AI reply — append it and release the composer. Deduped: this same
-        // payload is replayed whenever the socket re-subscribes (e.g. re-entering the chat),
-        // and the REST transcript already carries it.
-        if (text) {
-          setGMsgs((prev) => appendUnique(prev, { from: 'ai', text, id: data.id, at: Date.now() }));
-        }
-        // Credits arrive as the `credits` object (string values) — remaining = limit − used.
-        const limit = Number(data.credits?.group_credits_limit);
-        const used = Number(data.credits?.group_credits_used);
-        // Diagnostic: prints the id of the AI reply alongside the credit numbers we computed,
-        // so a "count not reducing" report can be pinned to either a MISSING/repeated event
-        // (same msgId, or no line at all for the 2nd send) or a bad computation.
-        logger.debug('[cs-credits] group', {
-          msgId: data.id,
-          limit: data.credits?.group_credits_limit,
-          used: data.credits?.group_credits_used,
-          remaining: Number.isFinite(limit) && Number.isFinite(used) ? limit - used : 'NOT-APPLIED',
-        });
-        if (Number.isFinite(limit) && Number.isFinite(used)) {
-          setLiveCredits((c) => ({ ...c, group: Math.max(0, limit - used) }));
-        } else if (typeof data.remaining_credits === 'number') {
-          // The migration handoff documents a flat `remaining_credits` on this payload instead
-          // of the string-valued `credits` object. Which shape the migrated backend actually
-          // sends is unconfirmed, so accept either — whichever arrives wins.
-          setLiveCredits((c) => ({ ...c, group: Math.max(0, data.remaining_credits as number) }));
-        }
-        // CS-STU-004: the SAME payload also carries the individual counters (the socket sends
-        // `used`, e.g. 4 of 10 — the chip must show the REMAINDER, 6/10). We were ignoring these,
-        // so the individual chip stayed pinned at its limit during a group case study.
-        const iLimit = Number(data.credits?.individual_credits_limit);
-        const iUsed = Number(data.credits?.individual_credits_used);
-        if (Number.isFinite(iLimit) && Number.isFinite(iUsed)) {
-          setLiveCredits((c) => ({ ...c, individual: Math.max(0, iLimit - iUsed) }));
-        }
-        setAiTyping(false);
-        clearTypingTimeout();
-        // AI signalled the group dialogue is wrapping up → show the "Submit / Continue chat"
-        // view (same as the individual is_conclusion path). This is in ADDITION to the
-        // 1-credit trigger below; "Continue Chat" dismisses it and lets the student keep going.
-        if (data.is_conclusion === true) {
-          Keyboard.dismiss();
-          setGConcluded(true);
-        }
-      },
-      onGroupMessage: (raw: GroupMessagePayload) => {
-        // A teammate's normal (non-AI) message: { student_id, text, group_id }. The room
-        // broadcast includes the sender, so skip our OWN echo (already shown optimistically)
-        // and render everyone else's. Identify the sender by student_id; resolve the display
-        // name from the roster (the payload's `name` if present, else the member list).
-        // Defensive: if the server ever wraps the payload in an array, unwrap the first item.
-        const data = (Array.isArray(raw) ? raw[0] : raw) as GroupMessagePayload;
-        const text = typeof data.text === 'string' ? data.text.trim() : '';
-        if (!text) return;
-        const sid = data.student_id;
-        if (typeof sid === 'number' && sid === me?.student_id) {
-          // #14: our own message — confirm the optimistic copy, or render it if it was sent from
-          // another device (web + mobile open at once).
-          setGMsgs((prev) => appendOwnEcho(prev, text, data.id));
-          return;
-        }
+  useCaseStudySocket(socketGroupId, {
+    onGroupResponse: (data: GroupResponsePayload) => {
+      // Content can arrive in `response` (AI replies) or `text` (member messages) — read both.
+      logger.debug('debug log - data', { data });
+      const text =
+        (typeof data.response === 'string' && data.response.trim()) ||
+        (typeof data.text === 'string' && data.text.trim()) ||
+        '';
+      // ai_involved === false ⇒ a member (teammate OR our own) message. Identify the sender
+      // by student_id (reliable) and fall back to display name. The room broadcast includes
+      // the sender: our OWN message goes through appendOwnEcho (#14 — confirms the optimistic
+      // copy on this device, renders it when sent from another device); teammates' render.
+      // A member message never touches the AI typing indicator or credits → return early.
+      if (data.ai_involved === false) {
+        const fromName = typeof data.name === 'string' ? data.name : '';
+        const isOwn =
+          typeof data.student_id === 'number'
+            ? data.student_id === me?.student_id
+            : fromName === myName;
         const who =
-          (typeof data.name === 'string' && data.name) ||
-          members.find((m) => m.student_id === sid)?.name ||
-          'Teammate';
-        setGMsgs((prev) =>
-          appendUnique(prev, { from: 'member', who, text, id: data.id, at: Date.now() }),
-        );
-      },
-      onPresence: (raw: PresencePayload, event?: string) => {
-        // Presence arrives in one of two shapes, and we don't control which the backend picks:
-        //   (A) SNAPSHOT — a full list of who is online now → replace the set wholesale.
-        //   (B) DELTA — a single student joined/left → patch the set.
-        // Defensive on BOTH quirks this backend shows elsewhere: the payload may arrive
-        // ARRAY-WRAPPED (the `message` event does) and ids may come back as STRINGS (credits
-        // do) — so unwrap, then coerce with Number() rather than filtering on `typeof number`,
-        // which would silently drop every id and leave the whole roster grey.
-        const data = (Array.isArray(raw) ? raw[0] : raw) as Record<string, unknown> | undefined;
-        if (!data) return;
-
-        // Coerce a raw id — number, numeric string, or an object like { student_id } — to a
-        // finite number, else null.
-        const toId = (v: unknown): number | null => {
-          const src =
-            v && typeof v === 'object'
-              ? ((v as Record<string, unknown>).student_id ??
-                (v as Record<string, unknown>).id ??
-                (v as Record<string, unknown>).studentId)
-              : v;
-          const n = Number(src);
-          return Number.isFinite(n) ? n : null;
-        };
-
-        // (A) SNAPSHOT — the first key that holds an array wins.
-        const listKeys = [
-          'student_ids',
-          'students',
-          'online',
-          'online_students',
-          'online_student_ids',
-          'online_ids',
-          'online_users',
-          'members',
-          'present_ids',
-          'present',
-        ];
-        for (const k of listKeys) {
-          const arr = data[k];
-          if (Array.isArray(arr)) {
-            const ids = arr.map(toId).filter((n): n is number => n != null);
-            logger.debug('[cs-presence] snapshot', { event, key: k, ids });
-            setPresentIds(new Set(ids));
-            return;
-          }
+          fromName || members.find((m) => m.student_id === data.student_id)?.name || 'Teammate';
+        if (text && isOwn) {
+          setGMsgs((prev) => appendOwnEcho(prev, text, data.id));
+        } else if (text) {
+          setGMsgs((prev) =>
+            appendUnique(prev, { from: 'member', who, text, id: data.id, at: Date.now() }),
+          );
         }
-
-        // (B) DELTA — one student's presence flipped. Prefer an explicit online flag on the
-        // payload; otherwise infer join-vs-leave from the event name (…join… / …le(ft|ave)…).
-        const sid = toId(data.student_id ?? data.id);
-        if (sid != null) {
-          const flagKeys = ['online', 'present', 'joined', 'is_online', 'active', 'is_present'];
-          let joined: boolean | null = null;
-          for (const k of flagKeys) {
-            if (typeof data[k] === 'boolean') {
-              joined = data[k] as boolean;
-              break;
-            }
-          }
-          if (joined == null && event) {
-            if (/join/i.test(event)) joined = true;
-            else if (/le(ft|ave)/i.test(event)) joined = false;
-          }
-          if (joined != null) {
-            logger.debug('[cs-presence] delta', { event, sid, joined });
-            setPresentIds((prev) => {
-              const next = new Set(prev);
-              if (joined) next.add(sid);
-              else next.delete(sid);
-              return next;
-            });
-            return;
-          }
-        }
-
-        // Fell through — the payload didn't match any known presence shape. The raw event is
-        // already logged above ([cs-socket] ◀ "<event>"); this pins it as presence-related.
-        logger.debug('[cs-presence] unrecognized presence payload', { event, raw });
-      },
-      onMemberStatus: (data: MemberStatusPayload) => {
-        // Close-assessment flow: the faculty/expiry close is NOT delivered over the socket — it
-        // arrives on the group_dialogue / create_group_conversation HTTP responses (handled in
-        // sendG / startGroup, per the Force-Submit handoff; confirmed on-device: the socket only
-        // ever emits response/message/status, never an assessment_closed). So this handler just
-        // tracks member status. A close learned incidentally from the gd refetch below (is_faculty_
-        // closed) is picked up by the viewGroupDetails effect for the WAITING screen.
-        // Patch the live status map straight from the event — the roster/gate read statusOf()
-        // which keeps THIS value as the source of truth, even if the refetch below lags.
-        if (typeof data.student_id === 'number' && typeof data.assignment_status === 'string') {
-          const sid = data.student_id;
-          const st = data.assignment_status;
-          setSocketStatus((prev) => (prev[sid] === st ? prev : { ...prev, [sid]: st }));
-        }
-        // Still refetch for data the status event does NOT carry: individual/group
-        // evaluations, the report URL, and group_conversation existence (drives the flow
-        // advance to the report). Status itself stays socket-driven via statusOf().
-        void gdQ.refetch();
-      },
-      // Dedicated `credits` event (Centrifugo) — plain numbers, unlike the string-valued block
-      // that rides the `response` payload. `student_id` scopes the INDIVIDUAL counters to one
-      // member, so another student's event must never overwrite our individual chip; the GROUP
-      // counters are shared and always apply.
-      onCredits: (data) => {
-        const mine =
-          typeof data.student_id === 'number' ? data.student_id === me?.student_id : true;
-        const iLeft = Number(data.individual_remaining);
-        const gLeft = Number(data.group_remaining);
-        logger.debug('[cs-credits] credits event', {
-          student_id: data.student_id,
-          mine,
-          individual_remaining: data.individual_remaining,
-          group_remaining: data.group_remaining,
-        });
-        setLiveCredits((c) => ({
-          individual: mine && Number.isFinite(iLeft) ? Math.max(0, iLeft) : c.individual,
-          group: Number.isFinite(gLeft) ? Math.max(0, gLeft) : c.group,
-        }));
-      },
-      // The stream missed publications (gap / unrecoverable reconnect) — viewGroupDetails is the
-      // source of truth, so reconcile from it silently. Replaces the old per-connect refetch:
-      // Centrifugo replays channel history automatically, so we only refetch when it tells us
-      // recovery actually failed.
-      onGap: () => void gdQ.refetch(),
-      // Presence is only meaningful while the student is actually ON the group chat page. Native
-      // Centrifugo presence is Phase 2 — this flag is accepted but inert for now, and the "in the
-      // room" dots stay force-green (see the IN THE ROOM block).
+        return;
+      }
+      // Otherwise it's the AI reply — append it and release the composer. Deduped: this same
+      // payload is replayed whenever the socket re-subscribes (e.g. re-entering the chat),
+      // and the REST transcript already carries it.
+      if (text) {
+        setGMsgs((prev) => appendUnique(prev, { from: 'ai', text, id: data.id, at: Date.now() }));
+      }
+      // Credits arrive as the `credits` object (string values) — remaining = limit − used.
+      const limit = Number(data.credits?.group_credits_limit);
+      const used = Number(data.credits?.group_credits_used);
+      // Diagnostic: prints the id of the AI reply alongside the credit numbers we computed,
+      // so a "count not reducing" report can be pinned to either a MISSING/repeated event
+      // (same msgId, or no line at all for the 2nd send) or a bad computation.
+      logger.debug('[cs-credits] group', {
+        msgId: data.id,
+        limit: data.credits?.group_credits_limit,
+        used: data.credits?.group_credits_used,
+        remaining: Number.isFinite(limit) && Number.isFinite(used) ? limit - used : 'NOT-APPLIED',
+      });
+      if (Number.isFinite(limit) && Number.isFinite(used)) {
+        setLiveCredits((c) => ({ ...c, group: Math.max(0, limit - used) }));
+      } else if (typeof data.remaining_credits === 'number') {
+        // The migration handoff documents a flat `remaining_credits` on this payload instead
+        // of the string-valued `credits` object. Which shape the migrated backend actually
+        // sends is unconfirmed, so accept either — whichever arrives wins.
+        setLiveCredits((c) => ({ ...c, group: Math.max(0, data.remaining_credits as number) }));
+      }
+      // CS-STU-004: the SAME payload also carries the individual counters (the socket sends
+      // `used`, e.g. 4 of 10 — the chip must show the REMAINDER, 6/10). We were ignoring these,
+      // so the individual chip stayed pinned at its limit during a group case study.
+      const iLimit = Number(data.credits?.individual_credits_limit);
+      const iUsed = Number(data.credits?.individual_credits_used);
+      if (Number.isFinite(iLimit) && Number.isFinite(iUsed)) {
+        setLiveCredits((c) => ({ ...c, individual: Math.max(0, iLimit - iUsed) }));
+      }
+      setAiTyping(false);
+      clearTypingTimeout();
+      // AI signalled the group dialogue is wrapping up → show the "Submit / Continue chat"
+      // view (same as the individual is_conclusion path). This is in ADDITION to the
+      // 1-credit trigger below; "Continue Chat" dismisses it and lets the student keep going.
+      if (data.is_conclusion === true) {
+        Keyboard.dismiss();
+        setGConcluded(true);
+      }
     },
-    phase === 'group',
-  );
+    onGroupMessage: (raw: GroupMessagePayload) => {
+      // A teammate's normal (non-AI) message: { student_id, text, group_id }. The room
+      // broadcast includes the sender, so skip our OWN echo (already shown optimistically)
+      // and render everyone else's. Identify the sender by student_id; resolve the display
+      // name from the roster (the payload's `name` if present, else the member list).
+      // Defensive: if the server ever wraps the payload in an array, unwrap the first item.
+      const data = (Array.isArray(raw) ? raw[0] : raw) as GroupMessagePayload;
+      const text = typeof data.text === 'string' ? data.text.trim() : '';
+      if (!text) return;
+      const sid = data.student_id;
+      if (typeof sid === 'number' && sid === me?.student_id) {
+        // #14: our own message — confirm the optimistic copy, or render it if it was sent from
+        // another device (web + mobile open at once).
+        setGMsgs((prev) => appendOwnEcho(prev, text, data.id));
+        return;
+      }
+      const who =
+        (typeof data.name === 'string' && data.name) ||
+        members.find((m) => m.student_id === sid)?.name ||
+        'Teammate';
+      setGMsgs((prev) =>
+        appendUnique(prev, { from: 'member', who, text, id: data.id, at: Date.now() }),
+      );
+    },
+    // CS-36: the seam hands us the full online list each time — just replace the set.
+    onPresence: (ids: number[]) => setPresentIds(new Set(ids)),
+    onMemberStatus: (data: MemberStatusPayload) => {
+      // Close-assessment flow: the faculty/expiry close is NOT delivered over the socket — it
+      // arrives on the group_dialogue / create_group_conversation HTTP responses (handled in
+      // sendG / startGroup, per the Force-Submit handoff; confirmed on-device: the socket only
+      // ever emits response/message/status, never an assessment_closed). So this handler just
+      // tracks member status. A close learned incidentally from the gd refetch below (is_faculty_
+      // closed) is picked up by the viewGroupDetails effect for the WAITING screen.
+      // Patch the live status map straight from the event — the roster/gate read statusOf()
+      // which keeps THIS value as the source of truth, even if the refetch below lags.
+      if (typeof data.student_id === 'number' && typeof data.assignment_status === 'string') {
+        const sid = data.student_id;
+        const st = data.assignment_status;
+        setSocketStatus((prev) => (prev[sid] === st ? prev : { ...prev, [sid]: st }));
+      }
+      // Still refetch for data the status event does NOT carry: individual/group
+      // evaluations, the report URL, and group_conversation existence (drives the flow
+      // advance to the report). Status itself stays socket-driven via statusOf().
+      void gdQ.refetch();
+    },
+    // Dedicated `credits` event (Centrifugo) — plain numbers, unlike the string-valued block
+    // that rides the `response` payload. `student_id` scopes the INDIVIDUAL counters to one
+    // member, so another student's event must never overwrite our individual chip; the GROUP
+    // counters are shared and always apply.
+    onCredits: (data) => {
+      const mine = typeof data.student_id === 'number' ? data.student_id === me?.student_id : true;
+      const iLeft = Number(data.individual_remaining);
+      const gLeft = Number(data.group_remaining);
+      logger.debug('[cs-credits] credits event', {
+        student_id: data.student_id,
+        mine,
+        individual_remaining: data.individual_remaining,
+        group_remaining: data.group_remaining,
+      });
+      setLiveCredits((c) => ({
+        individual: mine && Number.isFinite(iLeft) ? Math.max(0, iLeft) : c.individual,
+        group: Number.isFinite(gLeft) ? Math.max(0, gLeft) : c.group,
+      }));
+    },
+    // The stream missed publications (gap / unrecoverable reconnect) — viewGroupDetails is the
+    // source of truth, so reconcile from it silently. Replaces the old per-connect refetch:
+    // Centrifugo replays channel history automatically, so we only refetch when it tells us
+    // recovery actually failed.
+    onGap: () => void gdQ.refetch(),
+  });
 
   // When group AI credits run out, force the composer back to "Group" — the AI is no longer
   // available once credits hit zero. Driven by `gLeftKnown` (live count, else a THIS-visit
@@ -2776,14 +2710,13 @@ export const CaseStudyScreen = (): JSX.Element => {
               <View>
                 <Text style={styles.eyebrow}>IN THE ROOM</Text>
                 {roomMembers.map((m) => {
-                  // Green = this teammate currently has the group chat open (socket `presence`);
-                  // grey = in the group but not on the page right now.
-                  // ⚠️ TEMPORARY: the backend accepts the presence subscribe but does not yet
-                  // push a "who is online" list, so `presentIds` is always empty and every dot
-                  // stayed grey. Forcing green for now per product request. Revert to
-                  // `presentIds.has(m.student_id)` once the server emits a real presence event
-                  // (the onPresence handler + [cs-presence] logs already handle it).
-                  const online = true; // was: presentIds.has(m.student_id)
+                  // ⚠️ TEMPORARY (per product request, CS-36): every teammate's dot is green. Live
+                  // presence is fully wired — the seam's onPresence fills `_presentIds` and logs
+                  // `SOCKET: 👥 PRESENCE snapshot` / `[cs-presence] online` — but on-device it left
+                  // online teammates grey, and the cause (presence not enabled on the channel vs.
+                  // user ids not matching student ids) isn't confirmed yet. To restore live dots:
+                  // `const online = _presentIds.has(m.student_id);`
+                  const online = true;
                   return (
                     <View key={m.student_id} style={styles.roomRow}>
                       <View>
@@ -3356,7 +3289,10 @@ export const CaseStudyScreen = (): JSX.Element => {
           >
             <View style={styles.chipRow}>
               <Chip mono color={TONE.ink} bg={TONE.soft}>
-                {c.mode === 'group' ? `Group of ${c.groupMembers.length}` : 'Solo case'}
+                {/* CS-24: count the LIVE group (viewGroupDetails members, via teamList) — the
+                    picker-list case a student-choose flow resolves to never carries a team, so
+                    this read "Group of 0" until the screen was reopened. */}
+                {c.mode === 'group' ? `Group of ${groupSize}` : 'Solo case'}
               </Chip>
               {c.bloom ? <Chip mono>{c.bloom}</Chip> : null}
               {c.durationMins > 0 ? <Chip mono>{c.durationMins} min</Chip> : null}
@@ -3876,10 +3812,12 @@ export const CaseStudyScreen = (): JSX.Element => {
         );
       }
       const preGroup = gate === 'pre-group';
-      const total = c.groupMembers.length;
+      // CS-24: the live group (teamList), not c.groupMembers — for a student-choose case that list
+      // is always empty, which showed "x/0", a NaN progress bar and no teammate avatars.
+      const total = teamList.length;
       const doneN = preGroup ? indivDoneCount : groupDoneCount;
       const ready = preGroup ? othersIndivDone : othersGroupDone;
-      const pct = Math.round((doneN / total) * 100);
+      const pct = total > 0 ? Math.round((doneN / total) * 100) : 0;
       return (
         <View style={[styles.screen, { paddingTop: insets.top }]}>
           <PageHeader
@@ -3931,14 +3869,14 @@ export const CaseStudyScreen = (): JSX.Element => {
                 <Bar value={pct} color={TONE.solid} height={7} />
               </View>
               <View style={styles.gateMembers}>
-                {c.groupMembers.map((g, i) => {
+                {teamList.map((g) => {
                   const me = g.me;
                   const col = me ? TONE : roleColorFor(g.name);
                   const isDone = me || (preGroup ? iDone[g.name] : gDone[g.name]);
                   return (
-                    <View key={i} style={styles.row2}>
+                    <View key={g.key} style={styles.row2}>
                       <View>
-                        <Avatar initials={g.av ?? initialsOf(g.name)} size={24} tone={col} />
+                        <Avatar initials={initialsOf(g.name)} size={24} tone={col} />
                         <View
                           style={[
                             styles.memberDot,

@@ -57,6 +57,7 @@ __export(index_exports, {
   requestDndAccess: () => requestDndAccess,
   requestExamAdmin: () => requestExamAdmin,
   runPreFlightCheck: () => runPreFlightCheck,
+  setScreenCaptureBlocked: () => setScreenCaptureBlocked,
   useExamSession: () => useExamSession,
   violationBus: () => violationBus
 });
@@ -1951,5 +1952,13 @@ function onGuidedAccessChange(listener) {
     return () => {
     };
   }
+}
+
+// src/utils/screenCapture.ts
+var import_react_native18 = require("react-native");
+var { ExamGuardNative: ExamGuardNative16 } = import_react_native18.NativeModules;
+function setScreenCaptureBlocked(blocked) {
+  var _a;
+  (_a = ExamGuardNative16 == null ? void 0 : ExamGuardNative16.enableSecureWindow) == null ? void 0 : _a.call(ExamGuardNative16, blocked);
 }
 //# sourceMappingURL=index.js.map
