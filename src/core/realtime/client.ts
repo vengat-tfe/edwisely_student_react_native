@@ -60,9 +60,17 @@ const pj = (v: unknown): string => {
 const describeErr = (err: unknown): string =>
   err instanceof ApiError ? `${err.kind} (HTTP ${err.status ?? '?'})` : String(err);
 
-/** Narrow an SDK `any` payload to our envelope without leaking `any`. */
+/**
+ * Narrow an SDK `any` payload to our envelope without leaking `any`. Keyed on `type` (what every
+ * handler branches on), NOT `event_id`: some publications ship without one — the case-study
+ * handoff's `schedule_updated` notify frame is `{ type, payload }` only — and requiring it used to
+ * drop those silently (logged as an event, never dispatched). `event_id` stays the dedupe key when
+ * present; see dispatch().
+ */
 const asEnvelope = (d: unknown): RealtimeEnvelope | null =>
-  d && typeof d === 'object' && 'event_id' in d ? (d as RealtimeEnvelope) : null;
+  d && typeof d === 'object' && typeof (d as { type?: unknown }).type === 'string'
+    ? (d as RealtimeEnvelope)
+    : null;
 
 interface ChannelEntry {
   channel: string;
@@ -280,11 +288,14 @@ class RealtimeClientImpl implements RealtimeClient {
 
   private dispatch(entry: ChannelEntry, e: RealtimeEnvelope | null): void {
     if (!e) return;
-    if (entry.seen.has(e.event_id)) {
-      slog('duplicate event ignored', { channel: entry.channel, event_id: e.event_id });
+    // Dedupe on event_id when the frame carries one; a frame without it can't be deduped here
+    // (consumers keep their own content de-dupe guards, per the handoffs).
+    const eventId = typeof e.event_id === 'string' && e.event_id ? e.event_id : null;
+    if (eventId && entry.seen.has(eventId)) {
+      slog('duplicate event ignored', { channel: entry.channel, event_id: eventId });
       return;
     }
-    entry.seen.add(e.event_id);
+    if (eventId) entry.seen.add(eventId);
     if (entry.seen.size > SEEN_CAP) entry.seen.delete(entry.seen.values().next().value as string);
 
     // Ordered/critical streams only carry version/epoch. A skip-ahead or epoch change

@@ -143,8 +143,27 @@ One client for the whole session; each screen subscribes/unsubscribes its own ch
 - `403` on subscribe = not authorized (no retry loop); `422` = bad intent params.
 - Native RN sends no `Origin` → nothing to configure; the connection token is the gate.
 
-## Not on Centrifugo
+## Case study — realtime only, no polling (2026-10-07)
 
-`casestudy` uses `socket.io-client` against a different backend — **leave it**. Only
-`centrifuge` is banned in modules; `socket.io-client` stays allowed for casestudy.
+`casestudy` is fully on this seam (its old `socket.io-client` stack was deleted backend-side;
+both `centrifuge` and `socket.io-client` are ESLint-banned in modules). It does **not poll**: every
+recurring `viewGroupDetails` / `studentViewCaseStudies` timer was removed after the combined
+polling load spiked production DB CPU to 90%. What drives it instead:
+
+| Signal                                       | Where                                        | App reaction                                           |
+| -------------------------------------------- | -------------------------------------------- | ------------------------------------------------------ |
+| `response` / `message` / `credits`           | group channel                                | apply directly (chat, credits)                         |
+| `status`                                     | group channel                                | patch member status + refetch `viewGroupDetails`       |
+| `assessment_closed`                          | group channel                                | force-submit the current phase (faculty close)         |
+| `live` → `payload.type` `*_report_generated` | group channel                                | refetch `viewGroupDetails` (report ready)              |
+| `live` → `payload.type` `schedule_updated`   | personal `notify:` (via `realtime.onNotify`) | refetch both queries if `assignment_id` matches        |
+| `live` → `payload.type` `case_slots_updated` | personal `notify:` (via `realtime.onNotify`) | write `slots` into the cached picker list (no refetch) |
+| `onGap`                                      | group channel                                | refetch `viewGroupDetails`                             |
+
+The group channel is subscribed on the individual chat, group waiting and group chat screens (solo
+too). The only timers left are one-shot: a re-fetch at the case's start time (+1 retry for clock
+drift), and bounded re-checks after an individual-chat send drops its connection. ⚠️ "Groups are
+being formed" has **no** socket signal on any platform — a student there advances only on re-open
+or returning to the foreground.
+
 `subjective` / `live-interactive-teaching` are fair game to build on this seam.

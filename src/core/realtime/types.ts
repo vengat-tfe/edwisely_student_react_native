@@ -33,7 +33,7 @@ export interface SubIntent {
 
 /** The event envelope every publication carries (handoff §5). */
 export interface RealtimeEnvelope<P = unknown> {
-  event_id: string; // dedupe key
+  event_id: string; // dedupe key — may be ABSENT on some frames (e.g. `schedule_updated`)
   type: string; // branch your handler on this
   entity_id?: string;
   ts?: number; // unix seconds

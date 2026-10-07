@@ -62,8 +62,8 @@ export const useGroupDetails = (
     refetchOnMount: 'always',
     // No recurring poll — refreshed via refetch() at targeted points + websocket events.
     refetchIntervalInBackground: false,
-    // #29: no global error popup. This query is re-fetched constantly (the 5s/15s polls, focus,
-    // reconnect, foreground), so a single transient failure — e.g. a request cut off as the app is
+    // #29: no global error popup. This query is re-fetched often (focus, socket events, reconnect,
+    // foreground), so a single transient failure — e.g. a request cut off as the app is
     // minimized — popped "Something went wrong" over a screen that already had good data. React
     // Query keeps the last data on a failed refetch, and the screen shows an inline ErrorState with
     // Retry whenever there is NO data to fall back on.

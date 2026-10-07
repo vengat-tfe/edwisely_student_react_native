@@ -1,4 +1,12 @@
-// Real-time layer for the Case Study GROUP phase (group mode only).
+// Real-time layer for the Case Study chat + waiting screens (individual, group-phase waiting,
+// group chat — solo included, since every attempt has a group_id).
+//
+// ── No polling (2026-10-07) ──────────────────────────────────────────────────────────────
+// This channel (plus the personal `notify:` channel's `schedule_updated`, handled in
+// CaseStudyScreen) REPLACES every recurring viewGroupDetails / studentViewCaseStudies poll — the
+// polls' combined load spiked production DB CPU to 90%. What each poll used to catch now arrives
+// here: faculty close → `assessment_closed`; teammates finishing → `status`; report ready →
+// `live` `*_report_generated`; chat → `response` / `message`; missed events → `onGap` refetch.
 //
 // ── Migrated off Socket.IO (2026-08) ────────────────────────────────────────────────────
 // This used to run its own `socket.io-client` connection to `app_socket.py` on the main app
@@ -17,9 +25,9 @@
 // PRESENCE (the green "in the room" dots, CS-36) is Centrifugo-native: being subscribed to the
 // group channel IS being present. The seam's `onPresence` hands back the de-duplicated list of
 // subscribed user ids (snapshot on every (re)subscribe, then each join/leave); this hook converts
-// them to student ids. The channel is subscribed on the group-phase screens (waiting + chat), so a
-// teammate shows green while they have the case study open in the group phase, and grey once
-// they leave it (close the screen, background the app past the socket, or go offline).
+// them to student ids. The channel is subscribed on the individual chat, group waiting and group
+// chat screens, so a teammate shows green while they have the case study open on any of those,
+// and grey once they leave it (close the screen, background the app past the socket, or go offline).
 //
 // The hook stays deliberately "dumb" — it fans the envelope out by `type` and forwards raw
 // payloads; all interpretation lives in CaseStudyScreen.
@@ -79,11 +87,6 @@ export interface GroupMessagePayload {
 }
 
 // `status` — a member's phase status changed (e.g. individual_completed).
-//
-// NOTE: there is NO `assessment_closed` status. It was documented in an old handoff but never
-// implemented server-side, so a handler for it could never have fired. A faculty close reaches
-// the client ONLY on the socraticDialogue HTTP responses (and, for an idle student, the screen's
-// 15s viewGroupDetails poll).
 export interface MemberStatusPayload {
   student_id?: number;
   name?: string;
@@ -104,11 +107,29 @@ export interface GroupCreditsPayload {
   [key: string]: unknown;
 }
 
+// `assessment_closed` — the faculty closed the case study (`closeassessment_v3.py` publishes it on
+// the group channel). Handoff correction 2026-10-07: this IS live — an older handoff called it dead.
+// The same close also rides every socraticDialogue reply (`is_assessment_closed_by_faculty`) as a
+// second delivery path. Only the type matters; the payload is logged, never read.
+export interface AssessmentClosedPayload {
+  assignment_id?: number;
+  group_id?: number;
+  [key: string]: unknown;
+}
+
 interface Callbacks {
   onGroupResponse: (data: GroupResponsePayload) => void;
   onGroupMessage?: (data: GroupMessagePayload) => void;
   onMemberStatus?: (data: MemberStatusPayload) => void;
   onCredits?: (data: GroupCreditsPayload) => void;
+  /** Faculty closed the case study — force-submit whatever phase the student is in. */
+  onAssessmentClosed?: (data: AssessmentClosedPayload) => void;
+  /**
+   * A report was generated for this group — `live` with an inner `payload.type` ending in
+   * `_report_generated` (individual_report_generated / group_report_generated). It's a "go refetch"
+   * signal: the report itself is read from viewGroupDetails.
+   */
+  onReportGenerated?: (kind: string) => void;
   /**
    * The stream missed messages (version/epoch gap, or an unrecoverable reconnect) — do a
    * SILENT REST refetch here; viewGroupDetails is the source of truth. Replaces the old
@@ -125,7 +146,7 @@ interface Callbacks {
 /**
  * Subscribes the group's case-study channel while the screen is focused.
  *
- * Pass `groupId = null` to subscribe nothing (individual/solo phases, ended case studies).
+ * Pass `groupId = null` to subscribe nothing (picker / pre-start / brief / report screens).
  * The Centrifugo connection itself is app-wide and owned by `@core/realtime` — this only
  * joins/leaves one channel.
  */
@@ -170,10 +191,17 @@ export function useCaseStudySocket(groupId: number | null, callbacks: Callbacks)
         case 'credits':
           callbacks.onCredits?.(payload as GroupCreditsPayload);
           break;
-        case 'live':
-          // Faculty monitoring feed (its own inner `payload.type` discriminator) — students
-          // have nothing to do with it.
+        case 'assessment_closed':
+          callbacks.onAssessmentClosed?.(payload as AssessmentClosedPayload);
           break;
+        case 'live': {
+          // Mostly the faculty monitoring feed (its own inner `payload.type` discriminator), which
+          // students ignore — EXCEPT `*_report_generated`, the real "report ready" signal (there
+          // is no `report_ready` event; nothing ever published one).
+          const kind = typeof payload.type === 'string' ? payload.type : '';
+          if (kind.endsWith('_report_generated')) callbacks.onReportGenerated?.(kind);
+          break;
+        }
         default:
           logger.debug('[cs-socket] ↳ unhandled event type', { type: e.type });
       }
