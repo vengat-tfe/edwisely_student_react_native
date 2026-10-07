@@ -70,6 +70,9 @@ interface RawActivity {
   subjects_list?:
     | { id: number; subject_name?: string | null; taught_by?: string | null; submitted?: number }[]
     | null;
+  // True when this activity is already in the student's My Planner — drives the card's ✓ (vs +).
+  // Served in the getActivityWall payload, so no separate getTasksData call is needed.
+  in_planner?: boolean | null;
 }
 
 interface RawCounts {
@@ -176,6 +179,7 @@ const map = (a: RawActivity): FacultyItem => {
     allGroupsAllocated: a.all_groups_allocated !== false, // default true for non-case-study feeds
     unitId: a.unit_id ?? null,
     feedbackSubjects: toFeedbackSubjects(a.subjects_list),
+    inPlanner: a.in_planner === true,
   };
 };
 
