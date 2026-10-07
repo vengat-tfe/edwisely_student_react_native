@@ -3,10 +3,10 @@
 // actions, and the layout-driven sections (pinned Quick stats + the getDashboardLayout
 // sections). Data comes from the live Student Dashboard V2 API via useHome(), with a
 // per-section fake fallback. As the root screen it owns the Android double-back-to-exit.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -243,20 +243,12 @@ export const HomeScreen = (): JSX.Element => {
   // ready for when it's un-hidden later (remove it from HIDDEN_SECTIONS then; no API change).
   useWellness(has('wellness_checkin'));
 
-  // "Add to Planner" on faculty-feed cards — mirrors the Activity Wall. Session-local ✓ set for
-  // instant feedback + the planner's own tasks (keyed "<feature>:<activity>") so ✓ survives a
-  // refresh and blocks duplicates.
+  // "Add to Planner" on faculty-feed cards — mirrors the Activity Wall. The persistent ✓ comes
+  // from the faculty_feed payload's `in_planner` (no separate getTasksData call); the session-
+  // local set gives the instant ✓ right after tapping + (before the next faculty_feed refetch).
   const [facPlan, setFacPlan] = useState<Set<number>>(new Set());
-  const facPlannedQuery = useQuery({
-    queryKey: ['dashboard', 'plannedKeys'],
-    queryFn: plannerApi.getPlannedActivityKeys,
-    enabled: has('faculty_feed'),
-  });
-  const facPlannedKeys = useMemo(() => new Set(facPlannedQuery.data ?? []), [facPlannedQuery.data]);
   const isFacPlanned = (a: FacultyItem): boolean =>
-    a.activityId != null &&
-    (facPlan.has(a.activityId) ||
-      (a.featureId != null && facPlannedKeys.has(`${a.featureId}:${a.activityId}`)));
+    a.activityId != null && (a.inPlanner === true || facPlan.has(a.activityId));
 
   // Drag-to-refresh — re-fetch the layout (order can change) plus every currently-enabled
   // section, same "one gesture, everything current" behaviour as the Activity Wall's
@@ -285,7 +277,6 @@ export const HomeScreen = (): JSX.Element => {
       gamesQ.refetch(),
       knowledgeQ.refetch(),
       peersQ.refetch(),
-      facPlannedQuery.refetch(),
       // Course registration owns its own queries (window + enrolment), so they are not
       // in the list above. Without this a pull refreshed everything EXCEPT the
       // registration card, which then kept rendering a window the backend had changed.
@@ -304,7 +295,6 @@ export const HomeScreen = (): JSX.Element => {
     gamesQ,
     knowledgeQ,
     peersQ,
-    facPlannedQuery,
   ]);
 
   // Returning to Home → silently refetch ONLY the section(s) for wherever the student just
@@ -448,7 +438,6 @@ export const HomeScreen = (): JSX.Element => {
     )
       .then((res) => {
         setFacPlan((p) => new Set(p).add(activityId));
-        void qc.invalidateQueries({ queryKey: ['dashboard', 'plannedKeys'] });
         void qc.invalidateQueries({ queryKey: dashboardKeys.section('my_planner') });
         void qc.invalidateQueries({ queryKey: dashboardKeys.section('stats') });
         showToast(res.message || 'Added to your plan');

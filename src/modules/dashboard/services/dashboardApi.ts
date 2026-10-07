@@ -439,6 +439,9 @@ interface RawFaculty {
   subjects_list?:
     | { id: number; subject_name?: string | null; taught_by?: string | null; submitted?: number }[]
     | null;
+  // True when this activity is already in the student's My Planner — drives the faculty card's
+  // ✓ (vs +). Served in the faculty_feed payload, so no separate getTasksData call is needed.
+  in_planner?: boolean | null;
 }
 // display_name (Subjective / Objective / Coding / Live) → the label FAC_ICON & the card key on.
 const FAC_TYPE: Record<string, string> = {
@@ -571,6 +574,7 @@ const mapFaculty = (rows: RawFaculty[]): FacultyItem[] =>
       groupsForming,
       unitId: r.unit_id ?? null,
       feedbackSubjects: toFeedbackSubjects(r.subjects_list),
+      inPlanner: r.in_planner === true,
     };
   });
 

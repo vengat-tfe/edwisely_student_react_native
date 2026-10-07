@@ -1,42 +1,28 @@
 diff --git a/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdPrivacyViewFabric.mm b/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdPrivacyViewFabric.mm
-index fb5755b..c73ee4a 100644
+index fb5755b..ef5997c 100644
 --- a/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdPrivacyViewFabric.mm
 +++ b/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdPrivacyViewFabric.mm
 @@ -13,6 +13,9 @@
  #import <React/RCTFabricComponentsPlugins.h>
  
  
-+// Xcode 27: ObjC++ has modules off, so the Swift header's `@import React;` is skipped.
-+// Import React first so RCTPromiseResolveBlock/RejectBlock are declared.
++// React types must be visible before the generated Swift header: under use_frameworks!
++// its `@import React;` is skipped in ObjC++ (objc_modules is off without -fcxx-modules).
 +#import <React/RCTBridgeModule.h>
  #if __has_include("DatadogSDKReactNativeSessionReplay-Swift.h")
  #import <DatadogSDKReactNativeSessionReplay-Swift.h>
  #else
 diff --git a/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdSessionReplay.mm b/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdSessionReplay.mm
-index c020819..e2c529e 100644
+index c020819..bb7d2a1 100644
 --- a/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdSessionReplay.mm
 +++ b/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdSessionReplay.mm
 @@ -4,6 +4,9 @@
   * Copyright 2016-Present Datadog, Inc.
   */
  // Import this first to prevent require cycles
-+// Xcode 27: ObjC++ has modules off, so the Swift header's `@import React;` is skipped.
-+// Import React first so RCTPromiseResolveBlock/RejectBlock are declared.
++// React types must be visible before the generated Swift header: under use_frameworks!
++// its `@import React;` is skipped in ObjC++ (objc_modules is off without -fcxx-modules).
 +#import <React/RCTBridgeModule.h>
  #if __has_include("DatadogSDKReactNativeSessionReplay-Swift.h")
  #import <DatadogSDKReactNativeSessionReplay-Swift.h>
  #else
-diff --git a/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/RCTVersion.h b/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/RCTVersion.h
-index 07368c5..2f01c4f 100644
---- a/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/RCTVersion.h
-+++ b/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/RCTVersion.h
-@@ -2,7 +2,7 @@
- #define RCTVersion_h
- 
- #define RCT_VERSION_MAJOR 0
--#define RCT_VERSION_MINOR 76
--#define RCT_VERSION_PATCH 9
-+#define RCT_VERSION_MINOR 79
-+#define RCT_VERSION_PATCH 6
- 
- #endif /* RCTVersion_h */
