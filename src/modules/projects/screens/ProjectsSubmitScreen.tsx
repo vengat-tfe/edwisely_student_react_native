@@ -1,6 +1,7 @@
 // Submit screen — checkpoint submission for one step. Owns the submit mutation;
 // pops back to Detail on success. Reuses the cached detail query (no extra spinner).
 import { useEffect, useRef, useState } from 'react';
+import { BackHandler, Platform } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -65,6 +66,19 @@ export const ProjectsSubmitScreen = (): JSX.Element => {
       loaderShown.current = false;
       hideLoader();
     }
+  }, [submitting]);
+  // ⚠️ PLATFORM: Android-only — block the hardware back button while a submission/upload is in
+  // flight so navigating away can't orphan the in-progress upload (the shared loader is a JS
+  // overlay and doesn't catch hardware back). iOS has no hardware back, and this stack already
+  // sets gestureEnabled:false (no swipe-back), so no iOS equivalent is needed.
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !submitting) return;
+    const onBack = (): boolean => {
+      showToast('Please wait — your submission is still uploading.');
+      return true; // consume the press → don't go back
+    };
+    const sub = BackHandler.addEventListener('hardwareBackPress', onBack);
+    return () => sub.remove();
   }, [submitting]);
   useEffect(
     () => () => {
