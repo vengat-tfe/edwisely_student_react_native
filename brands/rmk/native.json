@@ -5,7 +5,7 @@
   "ios": {
     "bundleIdentifier": "com.edwisely.rmk.collegestudent",
     "buildNumber": "1",
-    "version": "2.3",
+    "version": "2.4",
     "appStoreId": "6748395820"
   },
   "android": {
