@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "gait.collegestudent.edwisely.com",
-    "versionCode": 6,
-    "version": "2.2"
+    "versionCode": 7,
+    "version": "2.3"
   },
   "assets": {
     "icon": "./assets/icon.png",

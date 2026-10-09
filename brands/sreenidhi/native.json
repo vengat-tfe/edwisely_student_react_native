@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "snist.collegestudent.edwisely.com",
-    "versionCode": 50,
-    "version": "2.4"
+    "versionCode": 51,
+    "version": "2.5"
   },
   "assets": {
     "icon": "./assets/icon.png",
