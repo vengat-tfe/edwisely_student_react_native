@@ -2,7 +2,7 @@
 // exam-guard pre-flight check so the device is in a proctorable state (and Device Admin is
 // granted, which is what lets the attempt engage kiosk) BEFORE entering — same gate as
 // assessments/screens/IntroScreen. See EXAM_GUARD.md §5a.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
   Modal,
@@ -34,6 +34,7 @@ import { logger, preflightText, showToast } from '@core/utils';
 
 import { Eyebrow, HeroBackground, cardStyle } from '../components';
 import { useCuriosityAttemptPreview } from '../hooks/useStuCuriosityAssessment';
+import { curiosityProctoringOf } from '../services/stuCuriosityAssessmentApi';
 import { Icon, type IconProps } from '../Icons';
 import { FONTS, PRIMARY, ST, T } from '../theme';
 import type { StuCuriosityAssessmentStackParamList } from '../types';
@@ -87,11 +88,23 @@ const buildSteps = (questionCount: number): { title: string; body: string }[] =>
   },
 ];
 
+/** Appended to the steps ONLY when app-switch monitoring is actually on, so the page never
+ *  warns about logging that doesn't happen (same rule as the objective intro). Curiosity is
+ *  warn-only — switching to the reading never auto-submits (handoff §5.1). */
+const MONITORED_STEP = {
+  title: 'Monitored while you write',
+  body: 'Leaving the app, switching tabs, or losing network is recorded for your faculty. It never auto-submits your attempt.',
+};
+
 export const IntroScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
   const { data, isLoading, isError, error } = useCuriosityAttemptPreview(params.assessmentId);
+  // Proctoring switches + event catalog now ride on the preview payload (PROCTORING_MOBILE
+  // §2). They drive BOTH the copy below and the device gate: an assessment with proctoring
+  // off must not be gated on Device Admin, exactly like an objective open-book test.
+  const proctoring = useMemo(() => curiosityProctoringOf(data), [data]);
   const [agreed, setAgreed] = useState(false);
   const [preflightChecking, setPreflightChecking] = useState(false);
   const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
@@ -201,6 +214,12 @@ export const IntroScreen = (): JSX.Element => {
   // legitimately ask for Device Admin (EXAM_GUARD.md §8).
   const start = (): void => {
     if (!agreed || preflightChecking) return;
+    // Proctoring OFF for this assessment → no lockdown to set up, so don't make the student
+    // grant Device Admin / DND just to read a passage (mirrors objective's open-book path).
+    if (!proctoring.enabled) {
+      enterAssessment();
+      return;
+    }
     // ⚠️ ENV: pre-flight is skipped entirely on staging (APP_ENV=staging) so QA/testing can run
     // this module on an emulator — the library's EMULATOR_DETECTED / no-secure-lock / Device
     // Admin failures otherwise block entry outright on every emulator, staging or not. Real
@@ -224,6 +243,10 @@ export const IntroScreen = (): JSX.Element => {
       .catch(() => enterAssessment())
       .finally(() => setPreflightChecking(false));
   };
+
+  const steps = proctoring.enabled
+    ? [...buildSteps(data.question_count), MONITORED_STEP]
+    : buildSteps(data.question_count);
 
   // Attempt/Best score aren't returned by the preview endpoint (no attempt
   // exists yet before the student starts) — omitted rather than shown blank.
@@ -309,7 +332,7 @@ export const IntroScreen = (): JSX.Element => {
             <Text style={styles.stepsEyebrow}>· instructions</Text>
           </View>
           <View style={{ gap: 9 }}>
-            {buildSteps(data.question_count).map((step, i) => (
+            {steps.map((step, i) => (
               <View key={step.title} style={[cardStyle(), styles.stepRow]}>
                 <View style={styles.stepIndex}>
                   <Text style={styles.stepIndexText}>{i + 1}</Text>
@@ -323,14 +346,31 @@ export const IntroScreen = (): JSX.Element => {
           </View>
         </View>
 
+        {/* Copy follows the ACTUAL proctoring config (PROCTORING_MOBILE §2) — never claim the
+            attempt is monitored when the backend turned recording off, or nothing would back
+            the warning. Same rule as assessments/screens/IntroScreen. */}
         <View style={styles.warnBanner}>
           <Icon.shield size={15} color={ST.warning} style={{ marginTop: 2 }} />
           <Text style={styles.warnText}>
-            This is a <Text style={styles.warnTextBold}>timed, monitored</Text> test. The countdown
-            starts when you open the passage and runs until you submit.{' '}
-            <Text style={styles.warnTextBold}>There&rsquo;s no pause</Text> — end the assessment
-            when you&rsquo;re ready. Leaving the app, switching tabs, or losing network is recorded,
-            and copying or pasting is blocked.
+            {proctoring.enabled ? (
+              <>
+                This is a <Text style={styles.warnTextBold}>timed, monitored</Text> test. The
+                countdown starts when you open the passage and runs until you submit.{' '}
+                <Text style={styles.warnTextBold}>There&rsquo;s no pause</Text> — end the assessment
+                when you&rsquo;re ready.
+                {proctoring.tabMonitored
+                  ? ' Leaving the app, switching tabs, or losing network is recorded for your faculty.'
+                  : ' Screen capture and network drops are recorded for your faculty.'}
+                {proctoring.disableCopyPaste ? ' Copying and pasting are blocked.' : ''}
+              </>
+            ) : (
+              <>
+                This is a <Text style={styles.warnTextBold}>timed</Text> test. The countdown starts
+                when you open the passage and runs until you submit.{' '}
+                <Text style={styles.warnTextBold}>There&rsquo;s no pause</Text> — end the assessment
+                when you&rsquo;re ready.
+              </>
+            )}
           </Text>
         </View>
 

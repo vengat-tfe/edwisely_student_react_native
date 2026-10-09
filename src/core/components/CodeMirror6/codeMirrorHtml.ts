@@ -68,7 +68,8 @@ export interface CodeMirrorHtmlOptions {
   fontSize: number;
   lineHeight: number;
   readOnly: boolean;
-  /** false → paste and drop are cancelled in the page and reported to RN. */
+  /** false → paste and drop are cancelled in the page and reported to RN — including the
+   *  keyboard clipboard strip (Gboard / QuickType), which never fires a DOM `paste` event. */
   allowPaste: boolean;
 }
 
@@ -275,6 +276,52 @@ export const buildCodeMirrorHtml = ({
       ];
     });
 
+    // ── Paste guard ─────────────────────────────────────────────────────────────────────────
+    // The DOM \`paste\`/\`drop\` listeners below only see the long-press menu's Paste. On a phone
+    // the KEYBOARD's clipboard strip (Gboard, QuickType) and some hardware-keyboard pastes commit
+    // the text as ordinary IME input — no paste event at all — so they are caught here, on the
+    // TRANSACTION, the same way subjective guards its answer field:
+    //   • a transaction CodeMirror itself tags input.paste / input.drop → always blocked;
+    //   • a typed transaction whose inserted run EQUALS the clipboard text RN last pushed
+    //     (__cm.setClipboard) → blocked, which catches a SHORT paste too;
+    //   • a typed transaction inserting more than PASTE_CHAR_THRESHOLD non-whitespace characters
+    //     → blocked, the backstop when the clipboard cache is empty or stale. Whitespace is not
+    //     counted so Enter's auto-indent on a deeply nested line can never trip it.
+    // Only transactions tagged \`input*\` are checked: setValue (Reset, language switch, restoring
+    // saved code) carries no userEvent and undo/redo carry their own, so none of them is touched.
+    // The symbol bar's insert IS \`input.type\`, but it inserts a single key.
+    const ALLOW_PASTE = ${allowPaste ? 'true' : 'false'};
+    const PASTE_CHAR_THRESHOLD = 20;
+    let clipboardText = '';
+    const pasteGuard = EditorState.transactionFilter.of((tr) => {
+      if (ALLOW_PASTE || !tr.docChanged) return tr;
+      if (tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop')) {
+        post({ type: 'pasteBlocked' });
+        return [];
+      }
+      if (!tr.isUserEvent('input')) return tr;
+      // The run each change actually inserted — common prefix/suffix with the text it replaced
+      // stripped, so an IME rewriting its composing word ("prin" → "print") counts as "t".
+      let inserted = '';
+      tr.changes.iterChanges((fromA, toA, _fromB, _toB, ins) => {
+        const del = tr.startState.doc.sliceString(fromA, toA);
+        const a = ins.toString();
+        let p = 0;
+        while (p < a.length && p < del.length && a[p] === del[p]) p += 1;
+        let q = 0;
+        while (q < a.length - p && q < del.length - p && a[a.length - 1 - q] === del[del.length - 1 - q]) q += 1;
+        inserted += a.slice(p, a.length - q);
+      });
+      const run = inserted.trim();
+      const pastedClip = clipboardText.length >= 2 && run === clipboardText;
+      const pastedBlock = run.replace(/\\s/g, '').length > PASTE_CHAR_THRESHOLD;
+      if (pastedClip || pastedBlock) {
+        post({ type: 'pasteBlocked' });
+        return [];
+      }
+      return tr;
+    });
+
     const view = new EditorView({
       parent: document.getElementById('root'),
       state: EditorState.create({
@@ -310,6 +357,7 @@ export const buildCodeMirrorHtml = ({
           codeFolding(),
           foldGutter(),
           autoPairs,
+          pasteGuard,
           oneDark,
           appTheme,
           langComp.of(langOf(${enc(language)})),
@@ -325,10 +373,10 @@ export const buildCodeMirrorHtml = ({
       }),
     });
 
-    const ALLOW_PASTE = ${allowPaste ? 'true' : 'false'};
     if (!ALLOW_PASTE) {
       // Anti-cheating parity with the RN editor's \`contextMenuHidden\` + paste guard. Capture
-      // phase so CodeMirror's own handler never sees the event.
+      // phase so CodeMirror's own handler never sees the event. The transaction filter above
+      // (pasteGuard) catches what never raises one of these.
       const block = (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -336,6 +384,17 @@ export const buildCodeMirrorHtml = ({
       };
       view.dom.addEventListener('paste', block, true);
       view.dom.addEventListener('drop', block, true);
+      // A paste the browser announces only through beforeinput (no paste event first).
+      view.dom.addEventListener(
+        'beforeinput',
+        (e) => {
+          const t = e.inputType || '';
+          if (t === 'insertFromPaste' || t === 'insertFromPasteAsQuotation' || t === 'insertFromDrop') {
+            block(e);
+          }
+        },
+        true,
+      );
     }
 
     // ── RN → page API ───────────────────────────────────────────────────────────────────────
@@ -383,6 +442,11 @@ export const buildCodeMirrorHtml = ({
       },
       setLanguage(id) {
         view.dispatch({ effects: langComp.reconfigure(langOf(id)) });
+      },
+      /** The device clipboard, read natively by RN (a page can't read it without a prompt) —
+       *  what pasteGuard compares a typed run against. */
+      setClipboard(text) {
+        clipboardText = String(text || '').trim();
       },
       setReadOnly(ro) {
         view.dispatch({ effects: editableComp.reconfigure(EditorView.editable.of(!ro)) });

@@ -278,6 +278,8 @@ export const PROCTOR_FULLSCREEN_EXITED = report('fullscreenExited');
 export const PROCTOR_WINDOW_FOCUSED = report('windowFocused');
 export const PROCTOR_WINDOW_BLURRED = report('windowBlurred');
 export const PROCTOR_AUTO_SUBMIT = report('autoSubmitTriggered');
+/** A paste the editor blocked (long-press Paste, the keyboard clipboard strip, drag-drop). */
+export const PROCTOR_PASTE_ATTEMPTED = report('pasteAttempted');
 
 function parseProctoringConfig(
   raw: TestDetailsData['proctoring_config'],

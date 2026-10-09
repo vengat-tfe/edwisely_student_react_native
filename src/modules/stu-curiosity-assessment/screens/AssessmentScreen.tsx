@@ -3,8 +3,17 @@
 // shared showConfirm() (CLAUDE.md: never roll a custom confirm sheet).
 // Proctored by react-native-exam-guard (see EXAM_GUARD.md + the "Proctoring"
 // block below) — same SEB wiring as assessments/screens/ObjectiveExamScreen.
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AppState,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type AppStateStatus,
+} from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
@@ -27,11 +36,19 @@ import {
 import Reanimated, { interpolate, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useKeepScreenAwake } from '@core/hooks';
+import { useKeepScreenAwake, useNetwork } from '@core/hooks';
 import { isOfflineError } from '@core/api';
 import { GuidedAccessExamMarker, GuidedAccessGuide, Loader, Touchable } from '@core/components';
 import { useRealtimeSubscription } from '@core/realtime';
-import { hideLoader, logger, showAlert, showConfirm, showLoader, showToast } from '@core/utils';
+import {
+  hideLoader,
+  isOnline,
+  logger,
+  showAlert,
+  showConfirm,
+  showLoader,
+  showToast,
+} from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
@@ -53,6 +70,8 @@ import {
 } from '../hooks/useStuCuriosityAssessment';
 import {
   attemptTokenStore,
+  curiosityProctor,
+  curiosityProctoringOf,
   leaseErrorOf,
   stuCuriosityAssessmentApi,
 } from '../services/stuCuriosityAssessmentApi';
@@ -61,6 +80,7 @@ import { FONTS, PRIMARY, ST, T } from '../theme';
 import type {
   CuriosityAttemptLive,
   CuriosityLiveCard,
+  CuriosityProctorAction,
   CuriosityQuestionResult,
   StuCuriosityAssessmentStackParamList,
 } from '../types';
@@ -146,6 +166,37 @@ const AWAY_VIOLATIONS: ReadonlySet<ViolationType> = new Set<ViolationType>([
   'SPLIT_SCREEN_DETECTED',
 ]);
 
+/** exam-guard detection → the activity name recorded for faculty (PROCTORING_MOBILE §4).
+ *  Only detections that map to a REAL activity name are here; everything else is logged on
+ *  device only (the catalog has no generic `warningIssued` equivalent we may send — the
+ *  handoff explicitly says not to send it).
+ *  ⚠️ The away family (APP_BACKGROUNDED / HOME / RECENT) is deliberately ABSENT: tabHidden /
+ *  tabVisible are driven off AppState below, so mapping them here too would double-count one
+ *  switch. SPLIT_SCREEN is `windowResized` per the handoff's mobile trigger. */
+const VIOLATION_ACTION: Partial<Record<ViolationType, CuriosityProctorAction>> = {
+  BACK_BUTTON_PRESSED: 'navigationAttempted',
+  SCREENSHOT_TAKEN: 'screenCaptureAttempted',
+  SCREEN_RECORD_STARTED: 'screenCaptureAttempted',
+  SCREEN_SHARING_DETECTED: 'screenCaptureAttempted',
+  SCREEN_MIRROR_DETECTED: 'screenCaptureAttempted',
+  EXTERNAL_DISPLAY_DETECTED: 'multiMonitorDetected',
+  SPLIT_SCREEN_DETECTED: 'windowResized',
+  WIFI_DISABLED_DURING_EXAM: 'networkDisconnected',
+};
+
+/** Activities that only make sense while app-switch monitoring is on (`disable_tab_switch`
+ *  false) — handoff §5.4. */
+const TAB_ACTIONS: ReadonlySet<CuriosityProctorAction> = new Set<CuriosityProctorAction>([
+  'tabHidden',
+  'tabVisible',
+  'windowBlurred',
+  'windowFocused',
+]);
+
+/** Delay before flushing the offline queue after reconnecting (handoff §3: "about 2 seconds
+ *  after it reconnects") — the socket/DNS path isn't usable the instant NetInfo flips. */
+const PROCTOR_FLUSH_DELAY_MS = 2000;
+
 /** Paste guard fallback: a paste lands its whole payload in ONE change event, so a single
  *  change that adds more than this many characters is treated as a paste even if the clipboard
  *  cache is momentarily stale. Same value as the subjective answer field. */
@@ -173,6 +224,7 @@ export const AssessmentScreen = (): JSX.Element => {
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
+  const network = useNetwork();
   const assessmentId = Number(params.assessmentId);
   // Needed to tell whether an `exam.student_removed` broadcast names US (shared channel), and
   // to scope the stored lease token to this student.
@@ -230,6 +282,33 @@ export const AssessmentScreen = (): JSX.Element => {
   const secRef = useRef(sec);
   secRef.current = sec;
 
+  // ── Proctoring config (PROCTORING_MOBILE §2) ────────────────────────────
+  // Same switches + event catalog the Intro read, now from the LIVE payload (the authoritative
+  // one for the attempt). Defaults keep every attempt monitored when the backend sends nothing.
+  const proctoring = useMemo(() => curiosityProctoringOf(data), [data]);
+  const proctoringRef = useRef(proctoring);
+  proctoringRef.current = proctoring;
+
+  /**
+   * Record ONE proctoring activity (PROCTORING_MOBILE §3-§5). Fire-and-forget: queued while
+   * offline, never awaited, never surfaced to the student. Gated on:
+   *  - `proctoring_enabled` → record nothing at all (§5.3),
+   *  - `disable_tab_switch` → drop the four app-switch activities (§5.4),
+   *  - `finishedRef` → stop the moment the attempt ends (§5.2).
+   * `proctor_event_id` is resolved from the per-assessment catalog at RUNTIME; an activity the
+   * catalog doesn't list is still sent, with null, so it lands on the timeline (§3).
+   */
+  const report = useCallback(
+    (action: CuriosityProctorAction, at: Date = new Date()): void => {
+      const cfg = proctoringRef.current;
+      if (!cfg.enabled || finishedRef.current) return;
+      if (TAB_ACTIONS.has(action) && !cfg.tabMonitored) return;
+      logger.info(`[SEB][curiosity] proctor ${action}`);
+      curiosityProctor.record(assessmentId, action, cfg.eventIds[action] ?? null, at);
+    },
+    [assessmentId],
+  );
+
   // ── Attempt lease (handoff §2.2) ─────────────────────────────────────────
   // The token this device holds, and WHEN it claimed the lease (for the replayed-kick guard).
   const tokenRef = useRef<string | undefined>(undefined);
@@ -266,6 +345,15 @@ export const AssessmentScreen = (): JSX.Element => {
       setRemaining(data.seconds_remaining);
     }
   }, [data, setRemaining]);
+
+  // monitoringStarted — ONCE, the moment the live attempt is open (handoff §4). Also the point
+  // recording starts; everything below is silent until this has fired.
+  const monitoringStartedRef = useRef(false);
+  useEffect(() => {
+    if (!data || monitoringStartedRef.current) return;
+    monitoringStartedRef.current = true;
+    report('monitoringStarted');
+  }, [data, report]);
 
   // Resume any already-scored questions from a previous session (mode=live's
   // `cards`) — once, so re-renders don't stomp on newly-asked questions.
@@ -462,9 +550,13 @@ export const AssessmentScreen = (): JSX.Element => {
     return () => clearInterval(t);
   }, [timerArmed, recomputeSec]);
 
-  // Out of time → auto-submit (no confirmation).
+  // Out of time → auto-submit (no confirmation). Recorded BEFORE finish() sets finishedRef
+  // (which stops all reporting) — autoSubmitTriggered, handoff §4.
   useEffect(() => {
-    if (sec !== null && sec <= 0) finish('time');
+    if (sec !== null && sec <= 0 && !finishedRef.current) {
+      report('autoSubmitTriggered');
+      finish('time');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sec]);
 
@@ -627,43 +719,82 @@ export const AssessmentScreen = (): JSX.Element => {
   // screenshot-blocking + the detection guards for as long as this screen is mounted, and
   // streams every detection through `onViolation`.
   //
-  // TWO differences from the objective test, both forced by this backend:
-  //  1. Curiosity returns NO `proctoring_config` (FRONTEND_HANDOFF_FINAL.md §2.1 — the preview/
-  //     live payloads carry no mode / disable_tab_switch / disable_copy_paste /
-  //     tab_switch_threshold), so there's nothing to gate on: EVERY attempt is treated as
-  //     monitored, which is what Intro already promises the student ("timed, monitored test").
-  //  2. There is no recordProctorAction equivalent for curiosity (only preview/live/grade/
-  //     submit/results exist), so violations can't be posted to the faculty log — they're
-  //     recorded to the app log and surfaced to the student by <ViolationBanner/>. Sending them
-  //     to faculty needs a backend endpoint + a `proctoring_events` catalog, like objective has.
-  //  Consequently there's no server tab-switch threshold either. Objective treats
-  //  `threshold <= 0` as unlimited (log, never auto-submit) — so this does the same rather than
-  //  auto-submitting on a limit the backend never set. `submitCuriosity`'s `reason: 'flag'`
-  //  exists for that day.
+  // Detections are now BOTH shown to the student (<ViolationBanner/>) and recorded for faculty
+  // via `report()` → recordCuriosityProctorAction (PROCTORING_MOBILE §3-§4).
+  //
+  // ⛔ ONE rule that differs from the objective test: curiosity NEVER auto-submits on app
+  // switches. `tab_switch_threshold` is deliberately ignored (PROCTORING_MOBILE §2 + §5.1) —
+  // the student is expected to switch to the attached reading document, and honouring the
+  // threshold is exactly what auto-submitted web attempts on the 3rd switch. Warn-only here:
+  // the banner shows, the activity is recorded, the attempt continues.
   const awayRef = useRef(false);
   const awayCountRef = useRef(0);
-  const onViolation = useCallback((v: Violation) => {
-    // AppMonitorGuard emits APP_BACKGROUNDED TWICE per episode: on leaving, and again on
-    // returning (that one carries metadata.durationMs). Only the leaving edge is a new
-    // away-period — the echo is logged but never counted, so a single switch counts once.
-    const isReturnEcho = typeof v.metadata?.durationMs === 'number';
-    if (AWAY_VIOLATIONS.has(v.type) && !isReturnEcho) {
-      if (awayRef.current) return; // still the same away-period
-      awayRef.current = true;
-      awayCountRef.current += 1;
-      logger.info(`[SEB][curiosity] tab-away #${awayCountRef.current} [${v.type}] (unlimited)`);
-      return;
-    }
-    logger.info(`[SEB][curiosity] violation: ${v.type}`);
-  }, []);
+  const onViolation = useCallback(
+    (v: Violation) => {
+      // AppMonitorGuard emits APP_BACKGROUNDED TWICE per episode: on leaving, and again on
+      // returning (that one carries metadata.durationMs). Only the leaving edge is a new
+      // away-period — the echo is logged but never counted, so a single switch counts once.
+      const isReturnEcho = typeof v.metadata?.durationMs === 'number';
+      if (AWAY_VIOLATIONS.has(v.type) && !isReturnEcho) {
+        if (awayRef.current) return; // still the same away-period
+        awayRef.current = true;
+        awayCountRef.current += 1;
+        // NOT reported here — AppState records tabHidden/tabVisible for this same episode.
+        logger.info(`[SEB][curiosity] tab-away #${awayCountRef.current} [${v.type}] (unlimited)`);
+        return;
+      }
+      logger.info(`[SEB][curiosity] violation: ${v.type}`);
+      const action = VIOLATION_ACTION[v.type];
+      if (action) report(action);
+    },
+    [report],
+  );
 
-  // Clear the away dedupe once the student is back, so the NEXT switch counts again.
+  // App lifecycle → the four "left the attempt" activities (handoff §4). AppState is the ONE
+  // source for these (the equivalent exam-guard violations are deliberately unmapped) so a
+  // single switch is recorded exactly once:
+  //   background → tabHidden,  back from background → tabVisible
+  //   inactive   → windowBlurred (iOS call/control-centre overlay, split-screen focus loss),
+  //                back from inactive → windowFocused
+  // Also clears the away dedupe so the NEXT switch counts again.
+  const prevAppStateRef = useRef<AppStateStatus>(AppState.currentState);
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') awayRef.current = false;
+    const sub = AppState.addEventListener('change', (next) => {
+      const prev = prevAppStateRef.current;
+      prevAppStateRef.current = next;
+      if (next === 'active') {
+        awayRef.current = false;
+        if (prev === 'background') report('tabVisible');
+        else if (prev === 'inactive') report('windowFocused');
+        return;
+      }
+      if (next === 'background') report('tabHidden');
+      else if (next === 'inactive') report('windowBlurred');
     });
     return () => sub.remove();
-  }, []);
+  }, [report]);
+
+  // Network drops (handoff §4 + §3): `networkDisconnected` is QUEUED with the timestamp of the
+  // drop itself (nothing can be sent while offline) and flushed ~2 s after reconnecting, right
+  // after `networkReconnected`, so the faculty log reads in the real order.
+  const wasOnlineRef = useRef(isOnline());
+  useEffect(() => {
+    const online = network.isConnected;
+    if (online === wasOnlineRef.current) return;
+    wasOnlineRef.current = online;
+    if (!online) {
+      report('networkDisconnected');
+      return;
+    }
+    const t = setTimeout(() => {
+      report('networkReconnected');
+      curiosityProctor.flush();
+    }, PROCTOR_FLUSH_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [network.isConnected, report]);
+
+  // Nothing queued may outlive the attempt (a later attempt would flush stale rows).
+  useEffect(() => () => curiosityProctor.clear(), []);
 
   // Never let the kiosk guard raise Android's "Screen pinning" prompt while the attempt is
   // finishing — a prompt confirmed after we navigate would pin the student on the Submitted
@@ -676,16 +807,22 @@ export const AssessmentScreen = (): JSX.Element => {
   // ⚠️ PLATFORM: Android can re-grant in-app (Device Admin dialog); iOS Guided Access is
   // user-only, so there we can only instruct.
   const [lockdownLost, setLockdownLost] = useState<LockdownLostReason | null>(null);
-  const onLockdownLost = useCallback((reason: LockdownLostReason) => {
-    logger.info(
-      `[SEB][curiosity] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
-    );
-    if (reason !== 'UNPINNED') setLockdownLost(reason);
-  }, []);
+  const onLockdownLost = useCallback(
+    (reason: LockdownLostReason) => {
+      logger.info(
+        `[SEB][curiosity] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
+      );
+      // Losing kiosk/Guided Access IS leaving the app's enforced fullscreen (handoff §4).
+      report('fullscreenExited');
+      if (reason !== 'UNPINNED') setLockdownLost(reason);
+    },
+    [report],
+  );
   const onLockdownRestored = useCallback(() => {
     logger.info('[SEB][curiosity] lockdown restored');
+    report('fullscreenEntered');
     setLockdownLost(null);
-  }, []);
+  }, [report]);
 
   // Clipboard cache for the paste guard below. Refreshed on entry, when the app returns to the
   // foreground (the student copied something in another app), and via the OS clipboard-change
@@ -731,8 +868,13 @@ export const AssessmentScreen = (): JSX.Element => {
       const pastedClip = clip.length >= 2 && next.includes(clip) && !draft.includes(clip);
       const pastedBlock = next.length - draft.length > PASTE_CHAR_THRESHOLD;
       if (pastedClip || pastedBlock) {
-        showToast('Pasting is disabled during this assessment.');
-        return; // drop the paste — keep what was already typed
+        // Recorded either way; only BLOCKED when the assessment says so (handoff §2 notes on
+        // disable_copy_paste).
+        report('pasteAttempted');
+        if (proctoring.disableCopyPaste) {
+          showToast('Pasting is disabled during this assessment.');
+          return; // drop the paste — keep what was already typed
+        }
       }
     }
     setDraft(next);
@@ -741,11 +883,16 @@ export const AssessmentScreen = (): JSX.Element => {
   // [SEB] One-time trace of the resolved guard setup (prints to the Metro terminal) — grep the
   // device log for "[SEB]" to follow the whole exam-guard lifecycle, same as the other modules.
   useEffect(() => {
+    if (!data) return;
+    const p = proctoringRef.current;
     logger.info(
-      '[SEB][curiosity] guard config → monitored=true (no proctoring_config from this API) ' +
-        'kiosk=on copyPaste=blocked tabThreshold=0 (unlimited)',
+      `[SEB][curiosity] guard config → enabled=${p.enabled} mode=${p.mode || 'n/a'} ` +
+        `tabMonitored=${p.tabMonitored} kiosk=${p.enabled} ` +
+        `copyPaste=${p.disableCopyPaste ? 'blocked' : 'allowed'} ` +
+        `catalog=[${Object.keys(p.eventIds).join(',') || 'none'}] ` +
+        'tabThreshold=IGNORED (never auto-submits)',
     );
-  }, []);
+  }, [data]);
 
   if (isError || !data || sec === null) {
     return (
@@ -851,7 +998,21 @@ export const AssessmentScreen = (): JSX.Element => {
     <ExamSessionGuard
       examId={String(data.id)}
       candidateId={String(data.id)}
-      config={{ onViolation, isExamEnding, onLockdownLost, onLockdownRestored }}
+      config={{
+        onViolation,
+        isExamEnding,
+        onLockdownLost,
+        onLockdownRestored,
+        // Kiosk hinges on the MASTER switch only. Deliberately NOT on `force_fullscreen`:
+        // PROCTORING_MOBILE never ties lockdown to it, and the faculty app has no proctoring
+        // UI for curiosity yet — so a column defaulting to 0 would silently drop lockdown on
+        // every attempt. Revisit once faculty can actually set these per assessment.
+        disableKiosk: !proctoring.enabled,
+        // Proctoring off ⇒ start no detection monitors at all: nothing is flagged and none of
+        // the native sensors/permissions are engaged (no iOS Bluetooth prompt, no DND demand).
+        // Screenshot-blocking is independent and still applies.
+        disableMonitoring: !proctoring.enabled,
+      }}
     >
       <GuidedAccessExamMarker />
       <KeyboardAvoidingView style={styles.screen} behavior="padding" keyboardVerticalOffset={0}>
@@ -1017,7 +1178,7 @@ export const AssessmentScreen = (): JSX.Element => {
                     // anything from another app) can't be pasted in as a "question", and the
                     // student's own draft can't be copied out. onDraftChange guards the keyboard
                     // clipboard-strip / hardware-paste paths the menu doesn't cover.
-                    contextMenuHidden
+                    contextMenuHidden={proctoring.disableCopyPaste}
                     placeholder={
                       gradeQuestion.isPending
                         ? 'Grading your question…'
