@@ -5,7 +5,8 @@
 // Marks are server-evaluated; timetaken here is telemetry. Per-answer saves upsert,
 // and the final submit re-sends EVERY answered question (idempotent), so a failed
 // mid-test save is naturally recovered at submit — no separate Redux queue needed.
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { AppState } from 'react-native';
 import { useMutation, useQuery } from '@tanstack/react-query';
 
 import { ApiError, isOfflineError } from '@core/api';
@@ -115,15 +116,24 @@ export const useObjectiveExam = (testId: number) => {
   }).current;
 
   // Close the currently-open interval into the accumulator.
+  //
+  // A ZERO-length interval is discarded, not banked as 1s. `buildAnswer` reopens the stopwatch
+  // after saving ("so time keeps counting" — correct when the student STAYS, e.g. Clear response),
+  // but `goq` saves and then navigates, so the reopened interval is closed microseconds later by
+  // `enterQuestion`. Flooring that to 1s added a fabricated second to EVERY question visit — which
+  // is why a question merely skimmed past recorded 0:01, and why heavy revisiting compounded it.
+  // A genuine visit of half a second or more still rounds up to 1s.
   const flush = useCallback((): void => {
     if (t.activeId == null || !t.enterAt) return;
     const now = new Date();
-    const secs = Math.max(1, Math.round((now.getTime() - t.enterAt.getTime()) / 1000));
+    const enteredAt = t.enterAt;
+    t.enterAt = null; // stopwatch closed either way — never leave it open on an early return
+    const secs = Math.round((now.getTime() - enteredAt.getTime()) / 1000);
+    if (secs <= 0) return; // nothing really elapsed — don't invent a second
     const list = t.intervals.get(t.activeId) ?? [];
-    list.push([stamp(t.enterAt), stamp(now), secs]);
+    list.push([stamp(enteredAt), stamp(now), secs]);
     t.intervals.set(t.activeId, list);
     t.accum.set(t.activeId, (t.accum.get(t.activeId) ?? 0) + secs);
-    t.enterAt = null;
   }, [t]);
 
   // Make a question active (starts its interval). Call when the question is shown.
@@ -137,6 +147,32 @@ export const useObjectiveExam = (testId: number) => {
     },
     [t, flush],
   );
+
+  // PAUSE the per-question stopwatch while the app isn't in the foreground, and resume it on the
+  // SAME question when it comes back.
+  //
+  // The interval is a wall-clock delta, so without this the whole background period lands on
+  // whichever question happened to be active: a student who answers a phone call mid-exam banked
+  // the entire call onto one question (observed in QA — a single question read 59 minutes on a
+  // 30-minute exam, and that attempt totalled 90 minutes across two answers).
+  //
+  // This mirrors what the exam COUNTDOWN already does (ObjectiveExamScreen stamps the leave and
+  // subtracts the away seconds on return) — the two were inconsistent, with the same background
+  // window subtracted from the exam clock and added to the question timer.
+  //
+  // Any non-'active' state pauses: Android background, and on iOS 'inactive' too (app switcher,
+  // notification shade, an incoming-call banner). iOS fires inactive→background, and the second
+  // transition is a no-op because `flush` already closed the stopwatch.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s !== 'active') {
+        flush(); // bank what was genuinely spent, then stop counting
+      } else if (t.activeId != null && !t.enterAt) {
+        t.enterAt = new Date(); // back in the foreground — resume the same question
+      }
+    });
+    return () => sub.remove();
+  }, [t, flush]);
 
   // Build an API-3 answer payload for a question. `index` null ⇒ cleared answer.
   const buildAnswer = useCallback(
