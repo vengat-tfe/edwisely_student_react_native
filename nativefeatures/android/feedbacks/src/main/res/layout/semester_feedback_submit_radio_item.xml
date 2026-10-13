@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    tools:ignore="HardcodedText,SmallSp">
+
+    <androidx.appcompat.widget.AppCompatRadioButton
+        android:id="@+id/rb"
+        android:layout_width="match_parent"
+        android:layout_marginHorizontal="5dp"
+        android:layout_height="wrap_content"
+        android:textColor="@color/dark_gray"
+        android:textSize="13sp"
+        android:gravity="center_vertical"
+        app:fontFamily="@font/inter_medium"
+        android:text="Your answer" />
+</LinearLayout>
+
+
+
+

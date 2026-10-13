@@ -11,7 +11,6 @@
 @property (nonatomic, strong) CBCentralManager *bluetoothManager;
 @property (nonatomic, strong) CXCallObserver *callObserver;
 @property (nonatomic, strong) NSTimer *screenRecordTimer;
-@property (nonatomic, strong) UITextField *secureField;
 @end
 
 @implementation ExamGuardNative
@@ -26,28 +25,111 @@ RCT_EXPORT_MODULE();
         @"onBluetoothDeviceConnected",
         @"onPhoneCallStateChange",
         @"onExternalDisplayConnected",
+        @"onGuidedAccessStatusChange",
     ];
 }
 
 // ── Secure Window ─────────────────────────────────────────────────────────────
-// iOS has no FLAG_SECURE equivalent, but a secure UITextField causes iOS to
-// blank the screen in App Switcher and during screen recordings.
+// iOS has no FLAG_SECURE and no public API to block a screenshot. What iOS DOES keep out of every
+// capture (screenshots, screen recordings, mirroring, the app-switcher snapshot) is the content of
+// a SECURE TEXT FIELD. So we borrow that: a secure UITextField's private content container view
+// (`_UITextLayoutCanvasView`) is taken out of the field and installed — as an ordinary SUBVIEW — in
+// the app's root view, and the app's content views are moved inside it. With the field's
+// secureTextEntry ON, anything inside that container renders BLACK in a capture, like Android.
+// Toggling secureTextEntry switches the protection on/off. (Technique: ScreenshotPreventingView.)
+//
+// ⚠️ Why it's built this way — a first attempt moved the WINDOW's own *layer* into the secure
+// canvas. UIKit derives `subviews` from the layer tree, so that made the hierarchy a cycle
+// (window → field → canvas → window …) and react-native-keyboard-controller's
+// UIView.findFirstResponder() recursed until it overflowed the stack the moment the keyboard
+// opened. Here only real views are re-parented with addSubview — a normal tree, no cycle.
+//
+// ⚠️ Undocumented: relies on UIKit's private container class (name changed across iOS versions —
+// matched loosely below). If it can't be found, setup bails out: no protection, nothing breaks.
+// Verify on each new major iOS, on a REAL device — the Simulator's own Cmd+S captures from outside
+// the app and isn't a valid test.
+//
+// Process-wide statics (not module properties): a JS reload re-creates this module, and the
+// container must stay the same one the content already lives in.
+static UITextField *sEGSecureField = nil;    // owns the secure state; toggled on/off
+static UIView *sEGSecureContainer = nil;     // the field's secure container, re-hosted in the root
+
+// The app's main window: the AppDelegate's, so a dev overlay window (LogBox, dev menu) that happens
+// to be key is never wrapped by mistake. Falls back to the key window of the scenes.
+static UIWindow *EGFindAppWindow(void) {
+    id<UIApplicationDelegate> delegate = UIApplication.sharedApplication.delegate;
+    if ([delegate respondsToSelector:@selector(window)] && delegate.window) {
+        return delegate.window;
+    }
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                if (window.isKeyWindow) return window;
+            }
+        }
+    }
+    return nil;
+}
+
+// The secure field's content container — a private class whose name changed across iOS versions
+// (_UITextLayoutCanvasView on iOS 15+, _UITextFieldCanvasView on 13–14, _UITextFieldContentView on
+// 12), so it's matched loosely.
+static UIView *EGFindSecureContainer(UITextField *field) {
+    [field layoutIfNeeded];
+    for (UIView *view in field.subviews) {
+        NSString *name = NSStringFromClass(view.class);
+        if ([name containsString:@"CanvasView"] || [name containsString:@"TextFieldContentView"]) {
+            return view;
+        }
+    }
+    return nil;
+}
+
+// Install the secure container in the root view (once) and make sure every content view of the
+// root lives inside it. Re-run on every enable: React Native can re-attach its surface view
+// directly to the root later, and that view must go back inside the container.
+static BOOL EGEnsureSecureContainer(void) {
+    UIView *root = EGFindAppWindow().rootViewController.view;
+    if (!root) return NO;
+
+    if (!sEGSecureField) {
+        UITextField *field = [[UITextField alloc] init];
+        field.secureTextEntry = YES;
+        UIView *container = EGFindSecureContainer(field);
+        if (!container) {
+            RCTLogWarn(@"[ExamGuard] secure window unavailable: secure text container not found");
+            return NO;
+        }
+        sEGSecureField = field;       // never added to the hierarchy — it only drives the state
+        sEGSecureContainer = container;
+    }
+
+    UIView *container = sEGSecureContainer;
+    if (container.superview != root) {
+        [container removeFromSuperview];
+        container.frame = root.bounds;
+        container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        container.backgroundColor = UIColor.clearColor;
+        container.userInteractionEnabled = YES;
+        [root insertSubview:container atIndex:0];
+    }
+    // Move the root's content into the container, preserving order (addSubview appends).
+    for (UIView *sub in [root.subviews copy]) {
+        if (sub != container) [container addSubview:sub];
+    }
+    return YES;
+}
+
 RCT_EXPORT_METHOD(enableSecureWindow:(BOOL)enable) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (enable) {
-            if (!self.secureField) {
-                self.secureField = [[UITextField alloc] init];
-                self.secureField.secureTextEntry = YES;
-                UIWindow *keyWindow = [UIApplication sharedApplication].keyWindow;
-                if (keyWindow) {
-                    self.secureField.userInteractionEnabled = NO;
-                    [keyWindow addSubview:self.secureField];
-                    [keyWindow layer].superlayer.contents = nil;
-                }
-            }
-        } else {
-            [self.secureField removeFromSuperview];
-            self.secureField = nil;
+            if (!EGEnsureSecureContainer()) return;
+            sEGSecureField.secureTextEntry = YES;
+        } else if (sEGSecureField) {
+            // Content stays inside the container (no re-parenting churn); it's simply no longer
+            // protected, so captures of other screens work normally.
+            sEGSecureField.secureTextEntry = NO;
         }
     });
 }
@@ -106,8 +188,33 @@ RCT_EXPORT_METHOD(isVpnActive:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromi
 }
 
 // ── Guided Access ─────────────────────────────────────────────────────────────
+// NOTE: despite the name, UIAccessibilityIsGuidedAccessEnabled() reports whether a Guided Access
+// SESSION IS RUNNING — not whether the toggle in Settings > Accessibility > Guided Access is on.
+// iOS exposes no API for that toggle, so "on in Settings but not started" is indistinguishable
+// from "off". Callers must treat this as "a session is active right now".
 RCT_EXPORT_METHOD(isGuidedAccessEnabled:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
     resolve(@(UIAccessibilityIsGuidedAccessEnabled()));
+}
+
+// Push session start/end to JS the instant iOS posts it, instead of making JS poll. Same caveat as
+// above: this fires when a SESSION begins or ends, never when the Settings toggle changes.
+RCT_EXPORT_METHOD(startGuidedAccessMonitor) {
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+        selector:@selector(guidedAccessStatusChanged)
+        name:UIAccessibilityGuidedAccessStatusDidChangeNotification
+        object:nil];
+    [self guidedAccessStatusChanged]; // sync JS to the current state on subscribe
+}
+
+- (void)guidedAccessStatusChanged {
+    [self sendEventWithName:@"onGuidedAccessStatusChange"
+                      body:@{@"active": @(UIAccessibilityIsGuidedAccessEnabled())}];
+}
+
+RCT_EXPORT_METHOD(stopGuidedAccessMonitor) {
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+        name:UIAccessibilityGuidedAccessStatusDidChangeNotification object:nil];
 }
 
 // ── Bluetooth Detection ───────────────────────────────────────────────────────

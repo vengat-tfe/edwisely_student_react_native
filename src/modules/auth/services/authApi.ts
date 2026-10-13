@@ -23,7 +23,6 @@ import type {
 
 const BOUNDARY = '----EdwiselyFormBoundary7MA4YWxkTrZu0gW';
 const FORM_HEADERS = { 'Content-Type': `multipart/form-data; boundary=${BOUNDARY}` };
-
 // The backend enforces college scoping server-side: sendOtp / studentLogin / resetPassword REQUIRE
 // a `college_id` (comma-separated) and resolve the user only within those colleges. We send the
 // active brand's ids so a student from a non-configured college can't authenticate.

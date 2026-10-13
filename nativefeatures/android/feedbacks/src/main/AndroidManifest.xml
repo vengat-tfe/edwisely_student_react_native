@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- Bare <application>: the host app owns name/icon/label/launcher.
+         Only the feedback activities are contributed to the merged manifest. -->
+    <application>
+
+        <!-- FEEDBACK-MODULE ACTIVITIES : START -->
+        <activity
+            android:name="com.edwisely.feedback.Activities.QuestionsActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/CustomFeedbackFlowTheme"
+            tools:ignore="LockedOrientationActivity" />
+        <activity
+            android:name="com.edwisely.feedback.Activities.SemesterFeedbackListActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/CustomFeedbackFlowTheme"
+            tools:ignore="LockedOrientationActivity" />
+        <activity
+            android:name="com.edwisely.feedback.Activities.SemesterFeedbackSubmitActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/CustomFeedbackFlowTheme"
+            tools:ignore="LockedOrientationActivity" />
+        <activity
+            android:name="com.edwisely.feedback.Activities.UnitFeedbackListActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/CustomFeedbackFlowTheme"
+            tools:ignore="LockedOrientationActivity" />
+        <activity
+            android:name="com.edwisely.feedback.Activities.UnitFeedbackSubmitActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/CustomFeedbackFlowTheme"
+            tools:ignore="LockedOrientationActivity" />
+        <activity
+            android:name="com.edwisely.feedback.Activities.UnitFeedbackSubmitActivityNew"
+            android:screenOrientation="portrait"
+            android:theme="@style/CustomFeedbackFlowTheme"
+            tools:ignore="LockedOrientationActivity" />
+        <!-- FEEDBACK-MODULE ACTIVITIES : END -->
+
+    </application>
+
+</manifest>

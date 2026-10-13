@@ -48,8 +48,25 @@ const path = require('path');
  * them is how silent per-repo breakage creeps in.
  */
 
-/** Features to link. Add a row here when a second native feature is ported. */
+/**
+ * Features to link. Add a row here when another native feature is ported.
+ *
+ * ORDER MATTERS only for readability of the generated Podfile — CocoaPods resolves the
+ * local-pod dependency graph itself — but `common` stays first because every feature
+ * pod depends on it.
+ */
 const FEATURES = [
+  {
+    /**
+     * Shared helpers every ported feature imports (`import NativeFeaturesCommon`):
+     * ProgressView, alerts, toast/status-bar Utils, UIColor hex, the Alamofire 4
+     * WebServices base (with and without the legacy Bearer token), and the push-style
+     * modal transition. No UI resources, no Android side.
+     */
+    dir: 'common',
+    pod: 'NativeFeaturesCommon',
+    fonts: [],
+  },
   {
     /** Folder name under nativefeatures/ios/ */
     dir: 'courseregistration',
@@ -88,6 +105,43 @@ const FEATURES = [
        */
       dataBinding: true,
     },
+  },
+  {
+    /**
+     * Unit / Subjective (semester) / General feedback + the points "Congrats" sheet.
+     * Ported on BOTH platforms: iOS UIKit (the `pod` below) and an Android Gradle library
+     * (the `android` key below, at nativefeatures/android/feedbacks/). Both are driven by the
+     * same JS seam (src/modules/feedbacks/) through the `FeedbacksNative` bridge.
+     */
+    dir: 'feedbacks',
+    pod: 'FeedbacksNative',
+    /**
+     * ANDROID: self-contained Gradle library at nativefeatures/android/feedbacks/ — it bundles
+     * the shared core classes (com.edwisely.core.*) alongside the feedback flow
+     * (com.edwisely.feedback.*), the same single-module-per-feature shape coursereg uses. Copied
+     * into android/<moduleDir>/ and wired (settings include, app dependency, MainApplication
+     * reactPackage) on every prebuild.
+     */
+    android: {
+      moduleDir: 'FeedbacksNative',
+      gradleProject: ':FeedbacksNative',
+      reactPackage: 'com.edwisely.feedback.rn.FeedbackReactPackage',
+      // BaseActivity uses DataBindingUtil.setContentView → the app needs the root DataBinderMapperImpl.
+      dataBinding: true,
+    },
+    /**
+     * Empty on purpose. These screens used to ship their own Roboto (and borrow course
+     * registration's Poppins); they now use INTER — the app's own family, already embedded
+     * and registered under UIAppFonts by the expo-font plugin in app.config.ts. Shipping a
+     * second copy here would register the same faces twice, so the pod carries no fonts.
+     */
+    fonts: [],
+    /**
+     * Third-party modules the storyboard/xibs legitimately name in `customModule`
+     * (CosmosView, SteppableSlider, LottieAnimationView). Every OTHER customModule must
+     * be this pod — see assertIBModulesMatch.
+     */
+    ibModules: ['Cosmos', 'SteppableSlider', 'Lottie'],
   },
 ];
 
@@ -188,8 +242,8 @@ function referencedLottieNames(featureDest) {
 }
 
 /**
- * Every `customClass` in a storyboard/xib must name the POD's module, not the legacy
- * app's.
+ * Every `customClass` in a storyboard/xib must name the POD's module (or a third-party
+ * module the feature lists in `ibModules`), not the legacy app's.
  *
  * Swift classes are module-scoped, so Interface Builder stores `Module.ClassName` and
  * resolves it at runtime. The files ported out of the legacy iOS app carry that app's
@@ -211,7 +265,7 @@ function assertIBModulesMatch(featureDest, feature) {
       if (!/\.(xib|storyboard)$/.test(e.name)) continue;
       const src = fs.readFileSync(p, 'utf8');
       for (const m of src.matchAll(/customModule="([^"]+)"/g)) {
-        if (m[1] !== feature.pod) {
+        if (m[1] !== feature.pod && !(feature.ibModules ?? []).includes(m[1])) {
           wrong.push(`${path.basename(p)} → customModule="${m[1]}"`);
         }
       }

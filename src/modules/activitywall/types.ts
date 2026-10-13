@@ -1,6 +1,8 @@
 // Activity Wall data model — view-model the card renders, mapped 1:1 from the
 // backend's getActivityWall `activity` object (see services/activityWallApi.ts).
 
+import type { FeedbackSubject } from '@modules/feedbacks';
+
 /**
  * Backend ACTIVITY-lifecycle phase (student-independent) — drives the status pill. This is the
  * `activity_phase` side of the split model (activity_phase / student_phase / button_phase).
@@ -113,6 +115,12 @@ export interface FacultyItem {
    * the Start / add-to-planner actions.
    */
   allGroupsAllocated: boolean;
+  /** Unit Feedback (feature 7) only: unit_id — opens that unit's native feedback list. */
+  unitId: number | null;
+  /** Subject Feedback (feature 8) only: subjects_list — the subjects/faculty to rate. */
+  feedbackSubjects: FeedbackSubject[];
+  /** True when this activity is already in My Planner (from getActivityWall `in_planner`) → ✓ not +. */
+  inPlanner: boolean;
 }
 
 /** A notification attachment (feature 26). */

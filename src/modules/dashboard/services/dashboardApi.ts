@@ -9,6 +9,7 @@ import {
   COURSE_REGISTRATION_STATS_KEY,
   readCourseRegistrationWindow,
 } from '@modules/course-registration';
+import { toFeedbackSubjects } from '@modules/feedbacks';
 
 import type {
   ChallengesDeck,
@@ -432,6 +433,15 @@ interface RawFaculty {
   // Curiosity Assessment: student_phase said 'view_results' with attempted:false) — this is
   // the field that catches it.
   student_status_pill?: string | null;
+  // Feedback cards (opened natively via @modules/feedbacks): Unit Feedback (7) carries its
+  // unit_id, Subject Feedback (8) its subjects_list — same fields as getActivityWall.
+  unit_id?: number | null;
+  subjects_list?:
+    | { id: number; subject_name?: string | null; taught_by?: string | null; submitted?: number }[]
+    | null;
+  // True when this activity is already in the student's My Planner — drives the faculty card's
+  // ✓ (vs +). Served in the faculty_feed payload, so no separate getTasksData call is needed.
+  in_planner?: boolean | null;
 }
 // display_name (Subjective / Objective / Coding / Live) → the label FAC_ICON & the card key on.
 const FAC_TYPE: Record<string, string> = {
@@ -562,6 +572,9 @@ const mapFaculty = (rows: RawFaculty[]): FacultyItem[] =>
       startTime: r.start_time ?? null,
       endTime: r.end_time ?? null,
       groupsForming,
+      unitId: r.unit_id ?? null,
+      feedbackSubjects: toFeedbackSubjects(r.subjects_list),
+      inPlanner: r.in_planner === true,
     };
   });
 
@@ -908,10 +921,20 @@ export const dashboardApi = {
   },
   getLive: async (): Promise<LiveActivity | null> => {
     // The live_activity response already carries `display_name` → no getFeaturesList call needed.
+    // Uses the default `full` view (not `preview`) so it shares the ONE combined
+    // getDashboardSectionV2 call with the other sections — `view` only changes insights_actions
+    // (preview=5 / full=50), so live_activity's payload is identical either way (handoff doc).
     const raw = await safe(
-      dashboardRemote.getSection<RawLiveActivity | null>('live_activity', 'preview'),
+      dashboardRemote.getSection<RawLiveActivity | null>('live_activity'),
       null,
     );
     return mapLive(raw);
   },
+  // wellness_checkin: the backend DOES serve this section, but it's kept in HIDDEN_SECTIONS
+  // (not rendered) for now. We still fetch it so it rides the combined getDashboardSectionV2
+  // call whenever it's in the user_layout — the payload is cached and ready the day it's
+  // un-hidden (then only a render change is needed, no API change). No view-model yet (nothing
+  // consumes it), so the raw object is passed through as-is.
+  getWellness: async (): Promise<Record<string, unknown> | null> =>
+    safe(dashboardRemote.getSection<Record<string, unknown> | null>('wellness_checkin'), null),
 };

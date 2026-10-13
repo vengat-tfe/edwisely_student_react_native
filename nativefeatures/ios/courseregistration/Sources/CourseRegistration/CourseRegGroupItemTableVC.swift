@@ -6,6 +6,7 @@
 //
 
 import UIKit
+import NativeFeaturesCommon
 
 class CourseRegGroupItemTableVC: UITableViewCell {
     @IBOutlet weak var view_sub_linkedCourses: UIView!

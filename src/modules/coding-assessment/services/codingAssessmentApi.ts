@@ -162,6 +162,10 @@ export type CodingProctorAction = CodingProctorEventCode;
 export interface CodingProctorReport {
   action: CodingProctorAction;
   eventCode: CodingProctorEventCode;
+  /** Canonical token sent as `extra_details` — the ViolationType name for an SDK detection
+   *  (stamped from the map key below), or a caller-supplied reason for a lifecycle report.
+   *  MATCHED SERVER-SIDE, so it stays the exact token; never append free text. */
+  detail?: string;
   /**
    * `'once'` — a PERSISTENT device STATE, not a discrete action: no secure lock screen, a VPN
    * up, developer options on, an external display plugged in. The SDK re-raises these on every
@@ -205,7 +209,7 @@ const warn = (action: string): CodingProctorReport => ({
  * owns `windowBlurred`/`windowFocused` because it can see BOTH edges (the SDK raises nothing on
  * the way back), and reporting from both places would double-log every tab switch.
  */
-export const VIOLATION_PROCTOR: Record<ViolationType, CodingProctorReport | null> = {
+const VIOLATION_PROCTOR_BASE: Record<ViolationType, CodingProctorReport | null> = {
   // ── left the exam — see the note above; AppState reports these as windowBlurred/Focused ──
   APP_BACKGROUNDED: null,
   HOME_BUTTON_PRESSED: null,
@@ -254,6 +258,17 @@ export const VIOLATION_PROCTOR: Record<ViolationType, CodingProctorReport | null
   VOIP_CALL_DETECTED: warn('VOIP_CALL_DETECTED'),
 };
 
+/** Stamp each report's `detail` with its own ViolationType name, so `extra_details` always
+ *  carries the exact detection — including the few whose `action` is a catalog code that hides
+ *  it (SPLIT_SCREEN_DETECTED → windowResized, KIOSK_DISABLED → guidedAccessExited). Derived
+ *  from the key, so a new ViolationType can never be added without one. */
+export const VIOLATION_PROCTOR = Object.fromEntries(
+  Object.entries(VIOLATION_PROCTOR_BASE).map(([type, rep]) => [
+    type,
+    rep && { ...rep, detail: type },
+  ]),
+) as Record<ViolationType, CodingProctorReport | null>;
+
 /** Lifecycle reports the screen fires itself (they are not SDK violations). The web fires the
  *  same set: monitoringStarted on entering the test, the fullscreen pair around full-screen
  *  mode, the window pair around focus, autoSubmitTriggered when the attempt ends itself. */
@@ -263,6 +278,8 @@ export const PROCTOR_FULLSCREEN_EXITED = report('fullscreenExited');
 export const PROCTOR_WINDOW_FOCUSED = report('windowFocused');
 export const PROCTOR_WINDOW_BLURRED = report('windowBlurred');
 export const PROCTOR_AUTO_SUBMIT = report('autoSubmitTriggered');
+/** A paste the editor blocked (long-press Paste, the keyboard clipboard strip, drag-drop). */
+export const PROCTOR_PASTE_ATTEMPTED = report('pasteAttempted');
 
 function parseProctoringConfig(
   raw: TestDetailsData['proctoring_config'],
@@ -662,11 +679,15 @@ export const codingAssessmentApi = {
     testId: number,
     action: CodingProctorAction,
     proctorEventId: number,
+    extraDetails = '',
   ): Promise<void> => {
     const form = new FormData();
     form.append('test_id', String(testId));
     form.append('action', action);
     form.append('proctor_event_id', String(proctorEventId));
+    // WHICH detection/reason this event was — see CodingProctorReport.detail. Always sent
+    // (empty when there's nothing to add) so the body shape is constant.
+    form.append('extra_details', extraDetails);
     await api.post<ApiEnvelope<unknown>>('/codingAssessment/recordProctorAction', form, {
       headers: { 'Content-Type': null },
     });

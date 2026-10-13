@@ -95,6 +95,27 @@ means messages were missed. Because reads are cache-first (`staleTime:0`), that 
 runs in the background with the old data still on screen — no loader, no flicker — and
 `<StaleBanner>` covers a refetch failure. The seam already **dedupes on `event_id`**.
 
+## Presence (who is subscribed right now)
+
+Pass **`onPresence`** to `useRealtimeSubscription` (or `realtime.subscribe`) to get Centrifugo's
+native presence for that channel: the **de-duplicated list of `user` ids** subscribed right now
+(one person on two devices counts once). Being subscribed **is** being present — there is no
+join/leave call. The seam takes a fresh `presence()` snapshot on every (re)subscribe — so a
+join/leave missed while disconnected can't leave the roster drifted — then updates on each
+`join` / `leave`. It always hands you the **full** list: replace your set, don't merge.
+
+```tsx
+useRealtimeSubscription(intent, {
+  onEvent: (e) => apply(e),
+  onPresence: (userIds) => setOnline(new Set(userIds.map(Number))), // ids arrive as strings
+});
+```
+
+Opt-in and free for everyone else: the snapshot call is made only for channels with a
+`onPresence` subscriber. On a namespace without presence enabled the snapshot fails (logged as
+`SOCKET: presence snapshot failed`) and `onPresence` never fires. Used by the case-study group
+chat's "in the room" dots (CS-36).
+
 ## Lifecycle (already wired — don't re-wire)
 
 Connect is driven by **"authenticated session present + app foreground,"** NOT the login
@@ -122,8 +143,27 @@ One client for the whole session; each screen subscribes/unsubscribes its own ch
 - `403` on subscribe = not authorized (no retry loop); `422` = bad intent params.
 - Native RN sends no `Origin` → nothing to configure; the connection token is the gate.
 
-## Not on Centrifugo
+## Case study — realtime only, no polling (2026-10-07)
 
-`casestudy` uses `socket.io-client` against a different backend — **leave it**. Only
-`centrifuge` is banned in modules; `socket.io-client` stays allowed for casestudy.
+`casestudy` is fully on this seam (its old `socket.io-client` stack was deleted backend-side;
+both `centrifuge` and `socket.io-client` are ESLint-banned in modules). It does **not poll**: every
+recurring `viewGroupDetails` / `studentViewCaseStudies` timer was removed after the combined
+polling load spiked production DB CPU to 90%. What drives it instead:
+
+| Signal                                       | Where                                        | App reaction                                           |
+| -------------------------------------------- | -------------------------------------------- | ------------------------------------------------------ |
+| `response` / `message` / `credits`           | group channel                                | apply directly (chat, credits)                         |
+| `status`                                     | group channel                                | patch member status + refetch `viewGroupDetails`       |
+| `assessment_closed`                          | group channel                                | force-submit the current phase (faculty close)         |
+| `live` → `payload.type` `*_report_generated` | group channel                                | refetch `viewGroupDetails` (report ready)              |
+| `live` → `payload.type` `schedule_updated`   | personal `notify:` (via `realtime.onNotify`) | refetch both queries if `assignment_id` matches        |
+| `live` → `payload.type` `case_slots_updated` | personal `notify:` (via `realtime.onNotify`) | write `slots` into the cached picker list (no refetch) |
+| `onGap`                                      | group channel                                | refetch `viewGroupDetails`                             |
+
+The group channel is subscribed on the individual chat, group waiting and group chat screens (solo
+too). The only timers left are one-shot: a re-fetch at the case's start time (+1 retry for clock
+drift), and bounded re-checks after an individual-chat send drops its connection. ⚠️ "Groups are
+being formed" has **no** socket signal on any platform — a student there advances only on re-open
+or returning to the foreground.
+
 `subjective` / `live-interactive-teaching` are fair game to build on this seam.

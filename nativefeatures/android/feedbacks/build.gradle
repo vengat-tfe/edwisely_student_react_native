@@ -1,0 +1,71 @@
+apply plugin: 'com.android.library'
+apply plugin: 'kotlin-android'
+apply plugin: 'kotlin-parcelize'
+
+android {
+    // Distinct namespace from the host app + the coursereg lib → no duplicate R / BuildConfig.
+    // This is a SELF-CONTAINED module: it bundles the shared core classes it needs
+    // (com.edwisely.core.*) alongside the feedback flow (com.edwisely.feedback.*), mirroring the
+    // single-module-per-feature shape the coursereg library already uses in this app.
+    namespace 'com.edwisely.feedback'
+    compileSdk 35
+
+    defaultConfig {
+        // Inherit the RN app's minSdk (Expo exposes rootProject.ext.minSdkVersion); fall back to 24
+        // for the standalone build. Same approach as the coursereg library.
+        minSdkVersion rootProject.ext.has('minSdkVersion') ? rootProject.ext.minSdkVersion : 24
+        targetSdkVersion 35
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    buildTypes {
+        release { minifyEnabled false }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    buildFeatures {
+        dataBinding = true
+        viewBinding true
+        buildConfig = true
+    }
+    lint { abortOnError false; checkReleaseBuilds false }
+}
+
+dependencies {
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk8'
+
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+    implementation 'androidx.recyclerview:recyclerview:1.3.2'
+    implementation 'androidx.cardview:cardview:1.0.0'
+    implementation 'androidx.activity:activity-ktx:1.8.0'
+    implementation 'androidx.fragment:fragment-ktx:1.6.2'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.6.2'
+    implementation 'androidx.lifecycle:lifecycle-livedata-ktx:2.6.2'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.6.2'
+    implementation 'androidx.viewpager:viewpager:1.0.0'   // CustomViewPager (shared UI widget)
+
+    // Networking (REST + Volley; NO Firebase — the feedback flows are REST-only)
+    implementation 'com.squareup.retrofit2:retrofit:2.9.0'
+    implementation 'com.squareup.retrofit2:converter-gson:2.9.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.squareup.okhttp3:logging-interceptor:4.12.0'
+    implementation 'com.google.code.gson:gson:2.10.1'
+    implementation 'com.android.volley:volley:1.2.1'
+
+    // Widgets referenced by the feedback layouts
+    implementation 'com.iarcuschin:simpleratingbar:0.1.5'
+    implementation 'com.airbnb.android:lottie:6.1.0'
+    implementation 'com.tbuonomo:dotsindicator:5.0'
+
+    // React Native bridge — compileOnly: the host RN app (0.79.6) provides this at runtime.
+    compileOnly 'com.facebook.react:react-android:0.74.0'
+
+    testImplementation 'junit:junit:4.13.2'
+}

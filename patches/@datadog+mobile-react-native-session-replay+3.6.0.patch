@@ -1,0 +1,28 @@
+diff --git a/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdPrivacyViewFabric.mm b/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdPrivacyViewFabric.mm
+index fb5755b..ef5997c 100644
+--- a/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdPrivacyViewFabric.mm
++++ b/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdPrivacyViewFabric.mm
+@@ -13,6 +13,9 @@
+ #import <React/RCTFabricComponentsPlugins.h>
+ 
+ 
++// React types must be visible before the generated Swift header: under use_frameworks!
++// its `@import React;` is skipped in ObjC++ (objc_modules is off without -fcxx-modules).
++#import <React/RCTBridgeModule.h>
+ #if __has_include("DatadogSDKReactNativeSessionReplay-Swift.h")
+ #import <DatadogSDKReactNativeSessionReplay-Swift.h>
+ #else
+diff --git a/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdSessionReplay.mm b/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdSessionReplay.mm
+index c020819..bb7d2a1 100644
+--- a/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdSessionReplay.mm
++++ b/node_modules/@datadog/mobile-react-native-session-replay/ios/Sources/DdSessionReplay.mm
+@@ -4,6 +4,9 @@
+  * Copyright 2016-Present Datadog, Inc.
+  */
+ // Import this first to prevent require cycles
++// React types must be visible before the generated Swift header: under use_frameworks!
++// its `@import React;` is skipped in ObjC++ (objc_modules is off without -fcxx-modules).
++#import <React/RCTBridgeModule.h>
+ #if __has_include("DatadogSDKReactNativeSessionReplay-Swift.h")
+ #import <DatadogSDKReactNativeSessionReplay-Swift.h>
+ #else

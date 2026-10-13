@@ -34,6 +34,7 @@ import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg
 import { useQueryClient } from '@tanstack/react-query';
 
 import { ApiError, isOfflineError } from '@core/api';
+import { datadog } from '@core/datadog';
 import {
   ErrorState,
   ExamCallOverlay,
@@ -49,7 +50,6 @@ import {
 } from '@core/components';
 import { useExamPermissionWatch, useKeepScreenAwake, useNetwork } from '@core/hooks';
 import { useRealtimeSubscription } from '@core/realtime';
-import { storage } from '@core/storage';
 import {
   hideLoader,
   isOnline,
@@ -60,6 +60,8 @@ import {
   showOfflineAlert,
   showToast,
 } from '@core/utils';
+
+import { ImageViewer, WebViewPrewarm } from '@modules/assessments';
 
 import { QuestionBody } from '../components';
 import { FileViewer } from '../FileViewer';
@@ -80,10 +82,17 @@ import {
   PERQ_FORMATS,
   PERQ_MAX_FILES,
   PERQ_MAX_SIZE_MB,
+  PROCTOR_DETAIL,
   PROCTOR_EVENT_CODE,
+  safeViolationMeta,
   VIOLATION_EVENT,
 } from '../data/exam';
-import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
+import {
+  downloadUploadedFile,
+  pickAttachment,
+  type AttachSource,
+  type PickedFile,
+} from '../pickers';
 import { SubjectiveResultsScreen } from './SubjectiveResultsScreen';
 import { Icon } from '../Icons';
 import { FONTS, HERO_GRADIENT, PRIMARY, ST, T } from '../theme';
@@ -94,6 +103,7 @@ import {
   type ProctorAction,
   type ProctorActionResult,
   type ProctorEventCode,
+  type Question,
   type SubjectiveScreenName,
   type SubjectiveStackParamList,
   type SubmissionTypeValue,
@@ -112,6 +122,22 @@ const PASTE_CHAR_THRESHOLD = 20;
 // objective exam's PROCTOR_THROTTLE_MS. Does NOT apply to the counted tab_switch / full_screen
 // path (those go through sendProctorAction, which the threshold logic depends on).
 const PROCTOR_THROTTLE_MS = 10_000;
+// Elapsed-time reporting cadence (both modes) — mirrors web's 30 s. The backend computes the
+// countdown as timelimit − recorded time, and the timer is taken from the SERVER on every open
+// (nothing is stored on the device), so these deltas are what stop a close/kill + reopen from
+// handing time back. Plus a report on backgrounding, on leaving a question and before submitting.
+const TIME_REPORT_MS = 30_000;
+
+/** Questions grouped by their PART (section), in order — questions are already sorted by
+ *  section in mapApiToExam, so a part is a consecutive run. Used for parts segregation in the
+ *  palette and the one_go question list. `indices` are the questions' positions in the exam. */
+const groupByPart = (qs: Question[]): { name: string; instructions: string; indices: number[] }[] =>
+  qs.reduce<{ name: string; instructions: string; indices: number[] }[]>((groups, q, i) => {
+    const last = groups[groups.length - 1];
+    if (last && last.name === q.topic) last.indices.push(i);
+    else groups.push({ name: q.topic, instructions: q.partInstructions ?? '', indices: [i] });
+    return groups;
+  }, []);
 // Strip emoji from answer text — emoji are not valid answer content and must not be entered
 // (there's no RN prop to hide the keyboard's emoji key, so we filter on input). Covers
 // supplementary-plane emoji (surrogate pairs U+1F000–U+1FFFF via high surrogates \uD83C–\uD83E)
@@ -304,10 +330,12 @@ const SubjectiveFlow = ({
   // (entering offline would fail session/save/submit and, in kiosk mode, try to pin offline).
   const netConnected = useNetwork().isConnected;
 
-  // Local wall-clock deadline for THIS attempt, so resuming continues from the time
-  // that's actually left instead of restarting the timer. The backend's
-  // remaining_test_duration isn't reliably reduced on resume, so we pin a deadline
-  // when the test first starts and restore from it on resume (same device).
+  // REMAINING TIME comes from the SERVER on every open (getSubjectiveTest's
+  // remaining_test_duration, computed from the time-spent it has recorded). Nothing about the
+  // timer is persisted on the device — a saved deadline used to override the server and went
+  // stale after a faculty reopen / time extension (issue 15). The elapsed-time reports (every
+  // TIME_REPORT_MS, on backgrounding, on leaving a question and before submitting) keep the
+  // server's value accurate, so closing and reopening can't hand time back.
   // ── time-spent ledger — what the server has actually ACCEPTED (see useTimeSpentLedger) ──
   const ledger = useTimeSpentLedger(questionnaireId);
   // When the CURRENT question was first shown. Time since then has NOT been reported yet, so
@@ -321,18 +349,19 @@ const SubjectiveFlow = ({
   const adoptRemaining = (serverSecs: number): number =>
     Math.max(0, serverSecs - ledger.unsyncedSecs(currentQuestionSecs()));
 
-  const deadlineKey = `subjective:deadline:${questionnaireId}`;
+  // IN-MEMORY wall-clock deadline for this screen session only (never persisted). Lets the
+  // countdown stay accurate across backgrounding — the 1 s setTimeout is throttled/paused while
+  // the app is in the background — by recomputing from it on return to the foreground.
+  const deadlineRef = useRef<number | null>(null);
+  const pinDeadline = (secsLeft: number): void => {
+    deadlineRef.current = Date.now() + secsLeft * 1000;
+  };
+  // Timer start (fresh start AND resume): always the server's remaining, minus the time we're
+  // still holding that the server hasn't been told about yet.
   const resolveRemainingSecs = (): number => {
-    const serverRem = adoptRemaining(exam.remainingSec);
-    const deadline = storage.getNumber(deadlineKey);
-    if (deadline != null) {
-      // Resuming: seconds left on the pinned deadline, but never MORE than the server
-      // reports — so the server can only ever shorten the remaining time, never extend it.
-      return Math.max(0, Math.min(serverRem, Math.round((deadline - Date.now()) / 1000)));
-    }
-    // First start on this device → trust the server's remaining and pin the deadline.
-    storage.setNumber(deadlineKey, Date.now() + serverRem * 1000);
-    return serverRem;
+    const rem = adoptRemaining(exam.remainingSec);
+    pinDeadline(rem);
+    return rem;
   };
 
   // ── API mutations (per-Q submit / bulk upload / final submit / telemetry) ──
@@ -342,7 +371,10 @@ const SubjectiveFlow = ({
   const recordProctor = useRecordProctorAction();
   const seen = useUpdateSeen();
   const session = useTrackSession();
-  const saving = submitQuestion.isPending;
+  // True while re-fetching already-uploaded files before a per-question save (web-style full-set
+  // upload) — folded into `saving` so the "Saving…" loader shows and Save & next stays disabled.
+  const [preparingUpload, setPreparingUpload] = useState(false);
+  const saving = submitQuestion.isPending || preparingUpload;
   // True for the WHOLE final-submit sequence (auto or manual: time-spent → save → submit,
   // or bulk upload → submit). While set, an OPAQUE "Submitting…" screen (see the early
   // return below) covers everything — so the test / "Resume assessment" instructions don't
@@ -373,7 +405,13 @@ const SubjectiveFlow = ({
   // (proctor_actions), the SAME log the results screen shows. Replaces the old in-memory
   // proctor.events, which weren't retained across a resume (the reported bug). Fetched only once
   // the student reaches the receipt; when the server reports no events the section is hidden.
-  const receiptResults = useSubjectiveResults(questionnaireId, screen === 'receipt');
+  // Only fetch the receipt's proctoring log for a MONITORED test — open-book is unproctored, so
+  // there's nothing to show and no reason to call the results endpoint (SUB issue 19: proctoring
+  // log only for monitored tests, never open-book).
+  const receiptResults = useSubjectiveResults(
+    questionnaireId,
+    screen === 'receipt' && exam.monitored,
+  );
   const receiptProctorLog = receiptResults.data?.proctorActions ?? [];
   const [agreed, setAgreed] = useState(false);
   const [mode, setMode] = useState<AnswerMode>('perq');
@@ -390,12 +428,18 @@ const SubjectiveFlow = ({
     exam.questions.map(() => []),
   );
   // Previously-uploaded answer files (resume), now EDITABLE. Seeded from getSubjectiveTest's
-  // answer_url per question. On every per-question save this set is re-sent as `keepUrls` →
-  // the submit's `existing_s3_urls` field, so the backend keeps them and appends any new
-  // uploads (instead of replacing); dropping one here removes it from the server on the next
-  // save. Was previously rendered read-only — the reported bug was that resumed uploads could
-  // be neither removed nor replaced.
+  // answer_url per question. On every per-question save these are re-fetched (cached) and re-sent
+  // in answer_url together with any new picks — web's model (see buildFiles); dropping one here
+  // removes it from the server on the next save, since the backend replaces the set with what's
+  // sent. Was previously rendered read-only — the reported bug was that resumed uploads could be
+  // neither removed nor replaced.
   const [savedUrls, setSavedUrls] = useState<string[][]>(() =>
+    exam.questions.map((q) => q.savedFileUrls ?? []),
+  );
+  // The already-uploaded files the SERVER holds right now per question. Seeded from the load, then
+  // set to the kept list after every successful save (markServerKept). Drives "was an uploaded
+  // file removed?" (→ the question must be saved so the server drops it).
+  const [serverUrls, setServerUrls] = useState<string[][]>(() =>
     exam.questions.map((q) => q.savedFileUrls ?? []),
   );
   // Which questions have actually been PERSISTED to the server (submitSubjectiveTestQuestion
@@ -406,6 +450,13 @@ const SubjectiveFlow = ({
     exam.questions.map((q) => Boolean(q.savedAnswer?.trim()) || (q.savedFileUrls?.length ?? 0) > 0),
   );
   const [bulkAttachments, setBulkAttachments] = useState<PickedFile[]>([]);
+  // one_go resume: the combined sheet ALREADY on the server (getSubjectiveTest.answer_sheet_*).
+  // Shown in the upload box instead of an empty box (the "existing submissions not retained on
+  // resume" fix), and it satisfies "file required" on submit. ✕ clears it locally so the student
+  // can pick a replacement (one_go allows a single file); a new upload replaces it server-side.
+  const [savedSheet, setSavedSheet] = useState<Exam['savedAnswerSheet']>(exam.savedAnswerSheet);
+  // Files in the combined submission = kept server sheet + newly picked ones.
+  const bulkFileCount = bulkAttachments.length + (savedSheet ? 1 : 0);
   const [secs, setSecs] = useState(exam.remainingSec);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -415,6 +466,12 @@ const SubjectiveFlow = ({
   // File open in the in-app viewer (null = closed). Handles both locally-picked files
   // (uri = file://) and already-uploaded ones from a resume (uri = https URL).
   const [viewTarget, setViewTarget] = useState<{ uri: string; name?: string } | null>(null);
+  // Inline question image open in the full-screen preview (null = closed). Fed by QuestionBody's
+  // onImagePress — the state setter itself is passed (stable identity → memoised RichText intact).
+  const [imageViewer, setImageViewer] = useState<string | null>(null);
+  // Part-instructions note on the test screen — opened via the ⓘ next to the PART label (web
+  // shows them behind an ⓘ toggle during the test). Stays as toggled while moving questions.
+  const [partInsOpen, setPartInsOpen] = useState(false);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
   const startEpoch = useRef(Date.now());
   // Fires the one-time "5 minutes remaining" heads-up (before the final red-timer urgency).
@@ -446,10 +503,10 @@ const SubjectiveFlow = ({
       // REST's remaining is server-computed too → subtract our unsynced time before adopting it.
       const rem = adoptRemaining(exam.remainingSec);
       setSecs(rem);
-      storage.setNumber(deadlineKey, Date.now() + rem * 1000);
+      pinDeadline(rem);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exam, deadlineKey]);
+  }, [exam]);
 
   // TEST channel (scope 'activity'). For a STUDENT this carries only `exam.ended`; it also carries
   // the faculty-grid signal `monitor.student_update`, which we IGNORE (filter strictly by type).
@@ -458,7 +515,7 @@ const SubjectiveFlow = ({
     {
       onEvent: (e) => {
         if (e.type === 'exam.ended') {
-          forceFacultyEnd('Your faculty ended this assessment for everyone.', 'ended');
+          forceFacultyEnd('Faculty ended this test', 'ended');
         }
       },
       onGap: reconcile,
@@ -479,18 +536,18 @@ const SubjectiveFlow = ({
             // (min(duration−spent, doe−now)). It's computed from the time-spent the server has
             // ACCEPTED, so subtract what we're still holding (unreported current-question time +
             // any queued failed push) before adopting it — otherwise the student gets back time
-            // they already used. SET the countdown (not a delta) and re-pin the deadline so a
-            // resume matches. Idempotent on redelivery.
+            // they already used. SET the countdown (not a delta) and re-pin the in-memory
+            // deadline (background accuracy). Idempotent on redelivery.
             const rem = Number(e.payload?.remaining_seconds);
             if (!Number.isFinite(rem) || rem < 0) return;
             const eff = adoptRemaining(rem);
             setSecs(eff);
-            storage.setNumber(deadlineKey, Date.now() + eff * 1000);
+            pinDeadline(eff);
             break;
           }
           case 'exam.student_removed':
             // This channel is ours → receiving it means WE were removed.
-            forceFacultyEnd('Your faculty removed you from this assessment.', 'removed');
+            forceFacultyEnd('Faculty removed you from this test', 'removed');
             break;
           default:
             break; // student.detail_update etc. → ignore
@@ -560,7 +617,7 @@ const SubjectiveFlow = ({
   // Latest telemetry-event reporter (reportProctorEvent, defined below) behind a ref, so the
   // STABLE guard callbacks (handleViolation / handleLockdownLost, captured once on mount) can
   // report catalog events without being re-created.
-  const reportProctorEventRef = useRef<(code: ProctorEventCode) => void>(() => {});
+  const reportProctorEventRef = useRef<(code: ProctorEventCode, detail?: string) => void>(() => {});
   // ── Lockdown lost mid-exam (unpinned / Device Admin revoked / Guided Access ended) ──
   // `UNPINNED` self-heals (the guard re-pins immediately) → logged, never blocks. The other
   // two need the STUDENT to act, so the exam is blocked until it's restored.
@@ -572,9 +629,11 @@ const SubjectiveFlow = ({
       `[SEB][subjective] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
     );
     // Record it to the proctoring log: iOS Guided-Access exit has its own catalog code; the
-    // Android unpin / Device-Admin-revoked cases have none → warningIssued.
+    // Android unpin / Device-Admin-revoked cases have none → warningIssued, with WHICH of the
+    // two it was in extra_details.
     reportProctorEventRef.current(
       reason === 'GUIDED_ACCESS_OFF' ? 'guidedAccessExited' : 'warningIssued',
+      reason, // UNPINNED / DEVICE_ADMIN_OFF / GUIDED_ACCESS_OFF — already a canonical token
     );
     if (reason !== 'UNPINNED') setLockdownLost(reason);
   }, []);
@@ -593,7 +652,12 @@ const SubjectiveFlow = ({
   const callAnsweredRef = useRef(false);
   // Assigned later (after enforceTabAway/sendProctorAction are defined) — invoked on 'answered'.
   const onCallAnsweredRef = useRef<() => void>(() => {});
+  // Open-book = no proctoring, so call-blur must NOT run there. Gate the guard's captured
+  // callback via a ref (keeps its identity stable while always reading the latest `monitored`).
+  const monitoredRef = useRef(exam.monitored);
+  monitoredRef.current = exam.monitored;
   const handleCallStateChange = useCallback((s: 'RINGING' | 'OFFHOOK' | 'IDLE') => {
+    if (!monitoredRef.current) return; // open-book / unmonitored → ignore calls (no blur, no log)
     logger.info(`[SEB][subjective] call state: ${s}`);
     if (s === 'IDLE') {
       setCallPhase(null);
@@ -612,9 +676,18 @@ const SubjectiveFlow = ({
   // Mid-test permission watchdog — block the exam if the student revokes call detection /
   // ringer-silencing permission after the pre-flight passed. (Subjective's recordProctorAction
   // has no catalog code for this, so it's logged locally; the blocking overlay is the enforcement.)
-  const permWatch = useExamPermissionWatch(screen === 'test', (perm) => {
-    // No dedicated catalog code for a revoked permission → warningIssued (faculty still sees it).
-    reportProctorEventRef.current('warningIssued');
+  // Only watch mid-exam permissions (phone-state / DND) for a MONITORED test. Open-book is
+  // unmonitored — we never ask for these up front (pre-flight is skipped), so we must not block
+  // mid-exam demanding them either.
+  const permWatch = useExamPermissionWatch(screen === 'test' && exam.monitored, (perm) => {
+    // No dedicated catalog code for a revoked permission → warningIssued, with WHICH permission
+    // it was in extra_details.
+    reportProctorEventRef.current(
+      'warningIssued',
+      perm === 'DND'
+        ? PROCTOR_DETAIL.permissionRevokedDnd
+        : PROCTOR_DETAIL.permissionRevokedPhoneState,
+    );
     logger.info(
       `[SEB][subjective] permission revoked mid-exam: ${perm} → blocking + warningIssued`,
     );
@@ -645,6 +718,16 @@ const SubjectiveFlow = ({
 
   const handleViolation = useCallback((v: Violation) => {
     logger.info(`[SEB][subjective] violation: ${v.type}`);
+    // FULL-FIDELITY record — unthrottled, undeduped, with the SDK's own description/metadata.
+    // The proctor API keeps one event per code per throttle window, so this is the only
+    // complete, durable trace of what the device actually reported during the attempt.
+    datadog.rum.addAction('proctor_violation', {
+      type: v.type,
+      severity: v.severity,
+      description: v.description,
+      metadata: safeViolationMeta(v.metadata),
+      flow: 'subjective',
+    });
     if (v.type === 'APP_BACKGROUNDED') {
       reportTabRef.current();
     } else if (v.type === 'SPLIT_SCREEN_DETECTED' && forceFullscreenRef.current) {
@@ -657,7 +740,8 @@ const SubjectiveFlow = ({
       // Every OTHER SDK violation → its proctoring_events catalog code (or warningIssued), so
       // nothing detected on device is silently dropped from the proctoring log.
       const code = VIOLATION_EVENT[v.type];
-      if (code) reportProctorEventRef.current(code);
+      // The ViolationType itself IS the detail token — ~23 of these map onto `warningIssued`.
+      if (code) reportProctorEventRef.current(code, v.type);
     }
   }, []);
 
@@ -735,7 +819,7 @@ const SubjectiveFlow = ({
     if (screen !== 'test') return;
     if (secs <= 0) {
       if (mode === 'perq') void finalizePerQ(SubmissionType.timerExpired);
-      else finalizeTest(SubmissionType.timerExpired);
+      else void finalizeBulk(SubmissionType.timerExpired);
       return;
     }
     // One-time heads-up near the end so the student can wrap up before auto-submit. The
@@ -753,18 +837,35 @@ const SubjectiveFlow = ({
 
   // Timer accuracy across backgrounding: the setTimeout countdown is throttled/paused while
   // the app is in the background, so it under-counts elapsed time. On returning to the
-  // foreground, recompute the remaining time from the pinned wall-clock deadline (Date.now-
+  // foreground, recompute the remaining time from the IN-MEMORY wall-clock deadline (Date.now-
   // based) so the timer reflects real elapsed time (and auto-submits if it ran out while away).
   useEffect(() => {
     if (screen !== 'test') return;
     const sub = AppState.addEventListener('change', (state) => {
       if (state !== 'active') return;
-      const deadline = storage.getNumber(deadlineKey);
+      const deadline = deadlineRef.current;
       if (deadline == null) return;
       setSecs(Math.max(0, Math.round((deadline - Date.now()) / 1000)));
     });
     return () => sub.remove();
-  }, [screen, deadlineKey]);
+  }, [screen]);
+
+  // Elapsed-time reporting while the student is in the test screen (BOTH modes): a delta every
+  // TIME_REPORT_MS (web uses 30 s) + one when the app leaves the foreground, so a kill loses at
+  // most the time since then. The timer is read from the server on every open, so this is what
+  // keeps that value honest. reportElapsedTime only touches refs + the stable ledger.
+  useEffect(() => {
+    if (screen !== 'test') return undefined;
+    const id = setInterval(() => void reportElapsedTime(), TIME_REPORT_MS);
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st !== 'active') void reportElapsedTime();
+    });
+    return () => {
+      clearInterval(id);
+      sub.remove();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, mode]);
 
   const backHome = (): void => navigation.goBack();
 
@@ -806,10 +907,19 @@ const SubjectiveFlow = ({
       showToast(err);
       return;
     }
-    // Block re-attaching a file that's already in this target (same-named files also
-    // collide server-side once roll-number-prefixed, so keep the list unique).
+    // Block re-attaching a file that's already in this target. Same-named files also COLLIDE
+    // server-side (stored at {roll}/{question_id}/{filename} → the second overwrites the first),
+    // so also check the question's already-UPLOADED files by name — after a save they're shown
+    // as saved URLs, not local picks, so isSameFile alone wouldn't see them.
     const existing = kind === 'bulk' ? bulkAttachments : (attachments[qi] ?? []);
-    if (existing.some((f) => isSameFile(f, file))) {
+    const uploadedNames =
+      kind === 'bulk'
+        ? []
+        : (savedUrls[qi] ?? []).map((u, i) => savedFileLabel(u, i).toLowerCase());
+    if (
+      existing.some((f) => isSameFile(f, file)) ||
+      uploadedNames.includes(file.name.toLowerCase())
+    ) {
       showToast('That file is already attached.');
       return;
     }
@@ -991,9 +1101,9 @@ const SubjectiveFlow = ({
     return () => sub.remove();
   }, [preflightFailures.length, recheck]);
   const goReceipt = (): void => {
-    // Attempt is over — drop the pinned timer deadline AND any queued time-spent so a future
+    // Attempt is over — drop the in-memory deadline AND any queued time-spent so a future
     // (re)attempt starts clean and can't inherit a stale subtraction.
-    storage.remove(deadlineKey);
+    deadlineRef.current = null;
     ledger.clear();
     setFinalizing(false);
     setSubmitOpen(false);
@@ -1018,15 +1128,26 @@ const SubjectiveFlow = ({
     return true;
   };
 
-  // The `existing_s3_urls` argument for a per-question submit — the previously-uploaded files
-  // being retained (see the submit handoff). Tri-state so the backend does the right thing:
-  //  • Question that NEVER had server files (fresh) → undefined → field omitted → legacy replace
-  //    (the new uploads simply become the whole set; nothing to keep).
-  //  • Question that HAD server files (resume) → the retained set (from `savedUrls`) — which may
-  //    be [] after removing them all, sent present-empty to explicitly clear. This makes the
-  //    backend keep+append instead of silently replacing the earlier attachments.
-  const keepUrlsArg = (i: number): string[] | undefined =>
-    (exam.questions[i]?.savedFileUrls?.length ?? 0) > 0 ? (savedUrls[i] ?? []) : undefined;
+  // UPLOAD MODEL = WEB'S (no existing_s3_urls). Every per-question save sends the question's
+  // COMPLETE file set in answer_url: the already-uploaded files (downloaded once per session via
+  // downloadUploadedFile, then cached) followed by the newly picked local files. The backend
+  // replaces the stored set with exactly what the request carries, so nothing kept is lost and a
+  // removed file simply isn't sent. Mobile previously relied on existing_s3_urls, which the
+  // backend only recently fixed — on a server without that fix the kept files were dropped while
+  // web's re-uploaded ones survived (issues 25/26). Throws if an uploaded file can't be fetched,
+  // so the caller blocks the save instead of silently losing that file.
+  const reuploadCacheRef = useRef(new Map<string, PickedFile>());
+  const buildFiles = async (kept: string[], local: PickedFile[]): Promise<PickedFile[]> => {
+    const downloaded = await Promise.all(
+      kept.map((url) => downloadUploadedFile(url, reuploadCacheRef.current)),
+    );
+    return [...downloaded, ...local];
+  };
+  // After a successful save the server holds exactly the kept files that were re-sent (plus the new
+  // local ones, which stay in `attachments` and are re-sent on the next save — like web, which keeps
+  // its File objects). Record the kept set so "was an uploaded file removed?" resets.
+  const markServerKept = (idx: number, kept: string[]): void =>
+    setServerUrls((s) => s.map((v, i) => (i === idx ? kept : v)));
 
   // Submit the CURRENT per-question answer (text as shown + any attachment), then run `after`
   // on success. `expired` (in-body 204) ends the attempt → receipt. On failure (e.g. the
@@ -1038,11 +1159,13 @@ const SubjectiveFlow = ({
       after?.();
       return;
     }
+    const questionId = q.id;
     const savedIdx = qi;
     // Snapshot exactly what we submit, so the "answered" mark is computed from the SAVED payload
     // (not whatever the fields hold when the request settles).
     const answer = answers[qi] ?? '';
-    const files = attachments[qi] ?? [];
+    const kept = savedUrls[qi] ?? [];
+    const local = attachments[qi] ?? [];
     // Use mutateAsync (promise bound to THIS request), NOT mutate(vars, { onSuccess }). The
     // per-call onSuccess/onError are tied to the shared submitQuestion observer's CURRENT
     // mutation, so a second per-Q save fired before the first settles (rapid Save & next /
@@ -1050,32 +1173,53 @@ const SubjectiveFlow = ({
     // (→ the progress bar / "N submitted") stuck at the old count and skipping navigation.
     // That was the intermittent "0 submitted after a successful save". The awaited promise
     // always resolves for its own request, so the update is reliable.
-    // Files to KEEP for THIS question, sent as existing_s3_urls (see keepUrlsArg): undefined for
-    // a fresh question (legacy replace), else the retained set — [] to clear — for a resumed one.
-    const keepUrls = keepUrlsArg(savedIdx);
-    void submitQuestion
-      .mutateAsync({ questionnaireId, questionId: q.id, answer, files, keepUrls })
-      .then((res) => {
+    void (async () => {
+      // 1. Re-materialise the already-uploaded files (cached after the first time) — shows the
+      //    "Saving…" loader meanwhile. If one can't be fetched, block the save (alert) rather than
+      //    send a set without it, which would delete it server-side.
+      setPreparingUpload(true);
+      let files: PickedFile[] | null = null;
+      try {
+        files = await buildFiles(kept, local);
+      } catch (e) {
+        logger.error(e, { label: 'subjective:reuploadPrepare', questionId });
+        if (!isOfflineError(e)) {
+          showAlert(
+            'We couldn’t prepare your uploaded files to save this answer. Check your connection and try again.',
+            undefined,
+            'Alert',
+          );
+        }
+      }
+      setPreparingUpload(false);
+      if (!files) return;
+      // 2. Save the complete set (no existing_s3_urls — the backend replaces with what's sent).
+      try {
+        const res = await submitQuestion.mutateAsync({
+          questionnaireId,
+          questionId,
+          answer,
+          files,
+        });
         if (res.expired) {
           goReceipt();
           return;
         }
-        // Mark "answered" from what was ACTUALLY saved: text / attachment / previously-uploaded
-        // file → answered; all cleared → un-mark. So erasing an answer and saving removes the
-        // palette/progress "answered" state instead of leaving it stuck.
-        const answered =
-          answer.trim().length > 0 || files.length > 0 || (savedUrls[savedIdx]?.length ?? 0) > 0;
+        markServerKept(savedIdx, kept);
+        // Mark "answered" from what was ACTUALLY saved: text / any file → answered; all cleared →
+        // un-mark. So erasing an answer and saving removes the palette/progress "answered" state.
+        const answered = answer.trim().length > 0 || files.length > 0;
         setSaved((s) =>
           s[savedIdx] === answered ? s : s.map((v, i) => (i === savedIdx ? answered : v)),
         );
         after?.();
-      })
-      .catch((e) => {
+      } catch (e) {
         // Genuine failure (e.g. the 400 similar-answer / conflict check): alert and DON'T run
         // `after`, so the student stays on this question to fix it. Offline is already alerted
         // by the api layer (alertSubmitFailure no-ops it).
         alertSubmitFailure(e);
-      });
+      }
+    })();
   };
 
   // Leaving the current question — Save & next, Previous, AND palette jump all go through
@@ -1085,7 +1229,7 @@ const SubjectiveFlow = ({
   //  • Was answered but now CLEARED → save the empty answer so the server clears it and the
   //    question is un-marked (fixes "erased the answer but it's still marked answered").
   //  • A previously-uploaded file was REMOVED → save, so the shrunken set reaches the server
-  //    (the save re-sends the kept files as keepUrls, dropping the removed one).
+  //    (the save re-sends only the kept files, so the removed one is dropped).
   //  • Untouched empty question → just move (saving empty would change nothing).
   //  • Untouched question with only kept server-side uploads → just move; there's nothing to
   //    change, and the kept files are safe (any save resends them, so they're no longer wiped).
@@ -1098,7 +1242,7 @@ const SubjectiveFlow = ({
     if (q?.id && spent > 0) void ledger.report(q.id, spent);
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     const wasSaved = saved[qi] ?? false;
-    const origSaved = exam.questions[qi]?.savedFileUrls?.length ?? 0;
+    const origSaved = serverUrls[qi]?.length ?? 0; // what the server holds NOW (not first load)
     const curSaved = savedUrls[qi]?.length ?? 0;
     const savedRemoved = curSaved < origSaved;
     // Was answered but is now completely empty (text cleared, no files) → save the empty answer
@@ -1135,9 +1279,38 @@ const SubjectiveFlow = ({
     const spent = currentQuestionSecs();
     qShownAt.current = Date.now();
     if (mode === 'perq' && q?.id && spent > 0) void ledger.report(q.id, spent);
+    // one_go: bank the test-level time too (no question_id) — queued while offline.
+    else if (mode === 'bulk' && spent > 0) void ledger.report(null, spent);
     setFinalizing(false);
     setPendingSubmit(type);
     return false;
+  };
+
+  // ELAPSED-TIME REPORTING (both modes). `qShownAt` = "time since the last report": report that
+  // delta and restart the clock. per_question → against the CURRENT question (via qiRef, since the
+  // interval outlives question changes); one_go → TEST-level (question_id omitted; the backend
+  // accrues it on the submission). Called every TIME_REPORT_MS, on backgrounding, and before the
+  // final bulk submit (leaving a question / the per-Q final submit report on their own). Never
+  // throws — a failed push is retried then queued by the ledger.
+  const qiRef = useRef(qi);
+  qiRef.current = qi;
+  const reportElapsedTime = (): Promise<void> => {
+    const spent = currentQuestionSecs();
+    qShownAt.current = Date.now();
+    if (spent <= 0) return Promise.resolve();
+    if (mode === 'bulk') return ledger.report(null, spent);
+    const id = exam.questions[qiRef.current]?.id;
+    return id ? ledger.report(id, spent) : Promise.resolve();
+  };
+
+  // Bulk FINAL submit (any type): flush the last stretch of bulk time first (only when online —
+  // offline, finalizeTest's gate banks it via canSubmitNow), then the normal final submit.
+  const finalizeBulk = async (type: SubmissionTypeValue): Promise<void> => {
+    if (isOnline()) {
+      await reportElapsedTime();
+      await ledger.flush();
+    }
+    finalizeTest(type);
   };
 
   // Final submission (type: 1 timer / 2 system / 3 manual). Success and `expired`
@@ -1183,7 +1356,7 @@ const SubjectiveFlow = ({
     const q = exam.questions[qi];
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     // A previously-uploaded file removed on this (current) question also needs persisting.
-    const origSaved = exam.questions[qi]?.savedFileUrls?.length ?? 0;
+    const origSaved = serverUrls[qi]?.length ?? 0; // what the server holds NOW (not first load)
     const curSaved = savedUrls[qi]?.length ?? 0;
     const savedRemoved = curSaved < origSaved;
     const manual = type === SubmissionType.manual;
@@ -1209,22 +1382,23 @@ const SubjectiveFlow = ({
       //    through to finalize so the test never hangs on an expired timer / auto-submit.
       if (hasInput || savedRemoved) {
         const savedIdx = qi;
+        const kept = savedUrls[qi] ?? [];
         try {
+          // Complete file set, web-style: re-fetched uploaded files + new picks (no
+          // existing_s3_urls). A fetch failure throws into the catch below like a failed save.
+          const sentFiles = await buildFiles(kept, attachments[qi] ?? []);
           const res = await submitQuestion.mutateAsync({
             questionnaireId,
             questionId: q.id,
             answer: answers[qi] ?? '',
-            files: attachments[qi] ?? [],
-            keepUrls: keepUrlsArg(qi),
+            files: sentFiles,
           });
           if (res.expired) {
             goReceipt();
             return;
           }
-          const answered =
-            (answers[qi] ?? '').trim().length > 0 ||
-            (attachments[qi]?.length ?? 0) > 0 ||
-            curSaved > 0;
+          markServerKept(savedIdx, kept);
+          const answered = (answers[qi] ?? '').trim().length > 0 || sentFiles.length > 0;
           setSaved((s) =>
             s[savedIdx] === answered ? s : s.map((v, i) => (i === savedIdx ? answered : v)),
           );
@@ -1274,7 +1448,7 @@ const SubjectiveFlow = ({
     const type = pendingSubmit;
     setPendingSubmit(null);
     if (mode === 'perq') void finalizePerQ(type);
-    else finalizeTest(type);
+    else void finalizeBulk(type);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingSubmit, proctor.online]);
 
@@ -1301,18 +1475,23 @@ const SubjectiveFlow = ({
   // proctor_event_id from this test's catalog by the same code — skipping if the catalog lacks it
   // (an unknown id would 400). Suppressed entirely for unmonitored (open-book) tests, and
   // throttled per code so a chatty signal can't flood the API.
+  // `extraDetails` is the canonical token saying WHICH detection/reason this was — the
+  // ViolationType name for an SDK detection, or a PROCTOR_DETAIL constant. Without it the ~23
+  // device detections that share `warningIssued` are indistinguishable in the server log.
   const lastProctorAtRef = useRef<Map<string, number>>(new Map());
-  const reportProctorEvent = (eventCode: ProctorEventCode): void => {
+  const reportProctorEvent = (eventCode: ProctorEventCode, extraDetails = ''): void => {
     if (!exam.monitored) return;
     const proctorEventId = exam.proctorEventIds[eventCode];
     if (proctorEventId == null) {
-      logger.warn(`[subjective] no proctor_event_id for "${eventCode}" — skipping report`);
+      logger.warn(
+        `[subjective] no proctor_event_id for "${eventCode}" — skipping report (detail=${extraDetails || '-'})`,
+      );
       return;
     }
     const now = Date.now();
     if (now - (lastProctorAtRef.current.get(eventCode) ?? 0) < PROCTOR_THROTTLE_MS) return;
     lastProctorAtRef.current.set(eventCode, now);
-    recordProctor.mutate({ questionnaireId, action: eventCode, proctorEventId });
+    recordProctor.mutate({ questionnaireId, action: eventCode, proctorEventId, extraDetails });
   };
   reportProctorEventRef.current = reportProctorEvent;
 
@@ -1421,15 +1600,16 @@ const SubjectiveFlow = ({
     if (count > threshold) {
       logger.info('[SEB][subjective] tab-switch limit exceeded → auto-submit');
       enforcedRef.current = true;
-      // Log the policy-driven automatic submission to the proctoring record.
-      reportProctorEvent('autoSubmitTriggered');
+      // Log the policy-driven automatic submission to the proctoring record, with WHY — every
+      // auto-submit path shares the one `autoSubmitTriggered` code.
+      reportProctorEvent('autoSubmitTriggered', PROCTOR_DETAIL.tabSwitchLimit);
       showAlert(
         `You've left the test ${count} times, exceeding the allowed limit of ${threshold}. Your test has been submitted automatically.`,
         undefined,
         'Test auto-submitted',
       );
       if (mode === 'perq') void finalizePerQ(SubmissionType.systemAuto);
-      else finalizeTest(SubmissionType.systemAuto);
+      else void finalizeBulk(SubmissionType.systemAuto);
     } else {
       // Switches remaining before the auto-submit (which fires on switch number threshold + 1).
       const left = threshold + 1 - count;
@@ -1445,7 +1625,7 @@ const SubjectiveFlow = ({
     if (callAnsweredRef.current) return;
     callAnsweredRef.current = true;
     logger.info('[SEB][subjective] phone call answered → count as tab-away');
-    reportProctorEvent('warningIssued'); // proctoring log: "phone call answered"
+    reportProctorEvent('warningIssued', 'PHONE_CALL_DETECTED'); // proctoring log: call answered
     tabAwayRef.current += 1;
     enforceTabAway(tabAwayRef.current);
     sendProctorAction('tab_switch'); // server-side count (reconciles the threshold)
@@ -1468,9 +1648,10 @@ const SubjectiveFlow = ({
   // (one call per file, sequentially), then finalize the test. If any upload
   // fails its error surfaces via the global popup and we stop before finalizing.
   const submitBulk = async (): Promise<void> => {
-    // Bulk mode REQUIRES the combined answer file — never finalize with nothing uploaded
-    // (the empty loop would otherwise submit an assignment with no file).
-    if (bulkAttachments.length === 0) {
+    // Bulk mode REQUIRES the combined answer file — never finalize with nothing uploaded. A sheet
+    // already on the server from an earlier session (savedSheet) counts: then there may be
+    // nothing new to upload and we go straight to the final submit.
+    if (bulkFileCount === 0) {
       setSubmitOpen(false);
       showAlert('Please upload your answer file before submitting.');
       return;
@@ -1484,7 +1665,8 @@ const SubjectiveFlow = ({
       for (const file of bulkAttachments) {
         await uploadSheet.mutateAsync({ questionnaireId, file });
       }
-      finalizeTest(SubmissionType.manual);
+      // Report the last stretch of bulk time, then finalize (finalizeBulk never throws).
+      await finalizeBulk(SubmissionType.manual);
     } catch (e) {
       // Upload failed (e.g. a conflicting file). Validate before finalizing: drop the
       // "Submitting…" screen so the student stays on the test to fix it, and alert ("Alert").
@@ -1669,7 +1851,7 @@ const SubjectiveFlow = ({
     // questions (palette jump / next / prev). Bulk mode: bar = files added / max files.
     const progress = withPalette
       ? Math.round((completedCount / Math.max(1, exam.qCount)) * 100)
-      : Math.round((bulkAttachments.length / Math.max(1, exam.upload.maxFiles)) * 100);
+      : Math.round((bulkFileCount / Math.max(1, exam.upload.maxFiles)) * 100);
     return (
       <View style={[styles.examTop, { paddingTop: insets.top + 10 }]}>
         <View style={styles.etRow1}>
@@ -1688,7 +1870,10 @@ const SubjectiveFlow = ({
         </View>
         <View style={styles.etRow2}>
           <Text style={styles.etQn}>
-            {withPalette ? `Q ${qi + 1} / ${exam.qCount}` : 'Single-file submission'}
+            {/* ANSWERED count (same source as the progress bar beside it) — NOT the current
+                position, so it doesn't change when the student moves between questions (SUB
+                issue 16). The current position is in the subtitle ("Question x of y"). */}
+            {withPalette ? `Q ${completedCount} / ${exam.qCount}` : 'Single-file submission'}
           </Text>
           <View style={styles.barTrack}>
             <View style={[styles.barFill, { width: `${progress}%` }]} />
@@ -1736,6 +1921,9 @@ const SubjectiveFlow = ({
         {/* iOS: leaving this page with Guided Access still on (e.g. Back after the pre-flight)
             shows the app-wide "Turn off Guided Access" page. Inert on Android. */}
         <GuidedAccessIntroMarker />
+        {/* Pay the WebView engine's one-time cold-start HERE, while the student reads — not on the
+            first math question mid-exam (that froze the app for ~1–2 s). Invisible, 1×1. */}
+        <WebViewPrewarm />
         <ScrollView>
           <View
             style={[styles.gradHead, { paddingTop: insets.top + 14 }]}
@@ -1798,7 +1986,14 @@ const SubjectiveFlow = ({
                   <View style={styles.num}>
                     <Text style={styles.numText}>{i + 1}</Text>
                   </View>
-                  <Text style={styles.secT}>{sec.n}</Text>
+                  <View style={styles.secBody}>
+                    <Text style={styles.secT}>{sec.n}</Text>
+                    {/* Part instructions (SUB issue 32) — straight from the API
+                        (sections[].instructions); '' → nothing rendered. */}
+                    {sec.instructions ? (
+                      <Text style={styles.secIns}>{sec.instructions}</Text>
+                    ) : null}
+                  </View>
                   <Text style={styles.secR}>{sec.range}</Text>
                 </View>
               ))}
@@ -1913,9 +2108,9 @@ const SubjectiveFlow = ({
                     <View key={f.code} style={styles.pfItem}>
                       <View style={styles.pfDot} />
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.pfMsg}>Guided Access is not turned on</Text>
+                        <Text style={styles.pfMsg}>Guided Access is not started</Text>
                         <View style={styles.pfGuided}>
-                          <GuidedAccessSetupPanel />
+                          <GuidedAccessSetupPanel onStarted={() => void recheck()} />
                         </View>
                       </View>
                     </View>
@@ -1988,6 +2183,11 @@ const SubjectiveFlow = ({
           // stopped). Open book forces lock_tab off (see exam.ts). Screenshot-block is a
           // separate guard and still applies regardless.
           disableKiosk: !exam.lockTab,
+          // Open-book / unmonitored → start NONE of the detection monitors (AI-app, network,
+          // accessibility, voice, call/DND, Bluetooth/system, process, integrity, clipboard). A
+          // non-proctored test must neither flag violations nor request those permissions
+          // (fixes the iOS Bluetooth prompt + mid-exam DND/phone-state demands for open book).
+          disableMonitoring: !exam.monitored,
         }}
       >
         <GuidedAccessExamMarker />
@@ -2006,8 +2206,28 @@ const SubjectiveFlow = ({
                     <Text style={styles.numText}>{qi + 1}</Text>
                   </View>
                   <Text style={styles.label}>{q.topic.toUpperCase()}</Text>
+                  {/* ⓘ toggles this part's instructions (only when the API sent some). */}
+                  {q.partInstructions ? (
+                    <Touchable
+                      accessibilityLabel={
+                        partInsOpen ? 'Hide part instructions' : 'Show part instructions'
+                      }
+                      onPress={() => setPartInsOpen((v) => !v)}
+                      style={styles.partInsBtn}
+                    >
+                      <Icon.info size={14} color={partInsOpen ? PRIMARY.solid : T.mutedSoft} />
+                    </Touchable>
+                  ) : null}
                   <Text style={styles.marks}>{q.marks} marks</Text>
                 </View>
+                {/* This question's PART instructions (issue 32) — behind the ⓘ toggle above, like
+                    web. Available on every question of the part (palette jumps). '' → nothing. */}
+                {q.partInstructions && partInsOpen ? (
+                  <View style={styles.partIns}>
+                    <Icon.info size={13} color={T.mutedSoft} />
+                    <Text style={styles.partInsText}>{q.partInstructions}</Text>
+                  </View>
+                ) : null}
                 {/* Cap the question height so a very long prompt scrolls WITHIN this box
                   instead of pushing the answer input far down the page. Short questions
                   render fully (content below the cap → no inner scroll). */}
@@ -2017,7 +2237,7 @@ const SubjectiveFlow = ({
                   showsVerticalScrollIndicator
                   keyboardShouldPersistTaps="handled"
                 >
-                  <QuestionBody html={q.q} textStyle={styles.qText} />
+                  <QuestionBody html={q.q} textStyle={styles.qText} onImagePress={setImageViewer} />
                 </ScrollView>
                 <Text style={[styles.label, { marginBottom: 8 }]}>YOUR ANSWER</Text>
                 <TextInput
@@ -2166,19 +2386,47 @@ const SubjectiveFlow = ({
                 <Text style={[styles.label, { marginBottom: 11 }]}>
                   ALL QUESTIONS · {exam.totalMarks} MARKS
                 </Text>
-                <View style={{ gap: 10 }}>
-                  {exam.questions.map((qq, i) => (
-                    <View key={i} style={[styles.card, { padding: 13 }]}>
-                      <View style={styles.qmetaSm}>
-                        <View style={styles.numSm}>
-                          <Text style={styles.numSmText}>{i + 1}</Text>
-                        </View>
-                        <Text style={styles.label}>{qq.topic.toUpperCase()}</Text>
-                        <Text style={styles.marks}>{qq.marks} marks</Text>
+                {/* PARTS SEGREGATION (issue 8): questions grouped under their part, each part
+                    headed by its name + its instructions (sections[].instructions). Headers only
+                    when there's more than one part or a part has instructions. */}
+                <View style={{ gap: 16 }}>
+                  {(() => {
+                    const groups = groupByPart(exam.questions);
+                    const showHeads = groups.length > 1 || groups.some((g) => g.instructions);
+                    return groups.map((g) => (
+                      <View key={`${g.name}-${g.indices[0] ?? 0}`} style={{ gap: 10 }}>
+                        {showHeads ? (
+                          <View style={styles.partHead}>
+                            <Text style={styles.partHeadName}>{g.name.toUpperCase()}</Text>
+                            {g.instructions ? (
+                              <Text style={styles.partHeadIns}>{g.instructions}</Text>
+                            ) : null}
+                          </View>
+                        ) : null}
+                        {g.indices.map((i) => {
+                          const qq = exam.questions[i];
+                          if (!qq) return null;
+                          return (
+                            <View key={i} style={[styles.card, { padding: 13 }]}>
+                              <View style={styles.qmetaSm}>
+                                <View style={styles.numSm}>
+                                  <Text style={styles.numSmText}>{i + 1}</Text>
+                                </View>
+                                <Text style={styles.label}>{qq.topic.toUpperCase()}</Text>
+                                <Text style={styles.marks}>{qq.marks} marks</Text>
+                              </View>
+                              <QuestionBody
+                                html={qq.q}
+                                textStyle={styles.qCardText}
+                                imageHeight={140}
+                                onImagePress={setImageViewer}
+                              />
+                            </View>
+                          );
+                        })}
                       </View>
-                      <QuestionBody html={qq.q} textStyle={styles.qCardText} imageHeight={140} />
-                    </View>
-                  ))}
+                    ));
+                  })()}
                 </View>
                 <View style={styles.uploadBox}>
                   <Text style={styles.uploadTitle}>Upload your answer file</Text>
@@ -2187,6 +2435,33 @@ const SubjectiveFlow = ({
                     {exam.upload.maxFiles === 1 ? '1 file' : `Up to ${exam.upload.maxFiles} files`}{' '}
                     · {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB.
                   </Text>
+                  {/* Already-uploaded sheet from a previous session (resume) — tap to view; ✕ to
+                      replace it with a new file (a new upload overwrites it server-side). */}
+                  {savedSheet ? (
+                    <View style={styles.fileChip}>
+                      <Touchable
+                        accessibilityLabel="View uploaded answer sheet"
+                        onPress={() =>
+                          setViewTarget({ uri: savedSheet.url, name: savedSheet.name })
+                        }
+                        style={styles.fileChipMain}
+                      >
+                        <Icon.file size={16} color={ST.successInk} />
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.fileName} numberOfLines={1}>
+                            {savedSheet.name}
+                          </Text>
+                          <Text style={styles.fileMeta}>Uploaded · tap to view</Text>
+                        </View>
+                      </Touchable>
+                      <Touchable
+                        accessibilityLabel="Replace uploaded answer sheet"
+                        onPress={() => setSavedSheet(null)}
+                      >
+                        <Icon.x size={14} color={ST.successInk} />
+                      </Touchable>
+                    </View>
+                  ) : null}
                   {bulkAttachments.map((file, i) => (
                     <View key={`${file.uri}-${i}`} style={styles.fileChip}>
                       <Touchable
@@ -2210,7 +2485,7 @@ const SubjectiveFlow = ({
                       </Touchable>
                     </View>
                   ))}
-                  {bulkAttachments.length < exam.upload.maxFiles ? (
+                  {bulkFileCount < exam.upload.maxFiles ? (
                     <Touchable
                       accessibilityLabel="Add a file"
                       onPress={() => openAttach('bulk')}
@@ -2242,13 +2517,13 @@ const SubjectiveFlow = ({
                   accessibilityLabel="Submit assignment"
                   disabled={offline}
                   onPress={() =>
-                    bulkAttachments.length === 0
+                    bulkFileCount === 0
                       ? showAlert('Please upload your answer file before submitting.')
                       : setSubmitOpen(true)
                   }
                   style={[
                     styles.footPrimary,
-                    { flex: 1, opacity: offline || bulkAttachments.length === 0 ? 0.5 : 1 },
+                    { flex: 1, opacity: offline || bulkFileCount === 0 ? 0.5 : 1 },
                   ]}
                 >
                   <Icon.check size={15} color="#fff" />
@@ -2276,44 +2551,58 @@ const SubjectiveFlow = ({
                     ? 'You’re offline — reconnect to switch questions.'
                     : 'Tap any question to jump to it.'}
                 </Text>
-                <View style={[styles.palGrid, offline ? { opacity: 0.4 } : null]}>
-                  {exam.questions.map((_, i) => {
-                    const done = saved[i] ?? false;
-                    const cur = i === qi;
-                    return (
-                      <Touchable
-                        key={i}
-                        accessibilityLabel={`Question ${i + 1}`}
-                        disabled={offline}
-                        onPress={() => {
-                          goToQuestion(i);
-                          setPaletteOpen(false);
-                        }}
-                        style={[
-                          styles.palCell,
-                          cur
-                            ? {
-                                borderColor: PRIMARY.solid,
-                                borderWidth: 2,
-                                backgroundColor: PRIMARY.soft,
-                              }
-                            : done
-                              ? { backgroundColor: PRIMARY.solid, borderColor: PRIMARY.solid }
-                              : null,
-                        ]}
-                      >
-                        <Text
-                          style={{
-                            fontFamily: FONTS.monoBold,
-                            fontSize: 13,
-                            color: cur ? PRIMARY.ink : done ? '#fff' : T.muted,
+                {/* PARTS SEGREGATION (issue 8): cells grouped under their part's name when the
+                    test has more than one part. Numbering stays global (Q1…Qn). */}
+                <View style={[{ gap: 12 }, offline ? { opacity: 0.4 } : null]}>
+                  {(() => {
+                    const groups = groupByPart(exam.questions);
+                    const showHeads = groups.length > 1;
+                    const cell = (i: number): JSX.Element => {
+                      const done = saved[i] ?? false;
+                      const cur = i === qi;
+                      return (
+                        <Touchable
+                          key={i}
+                          accessibilityLabel={`Question ${i + 1}`}
+                          disabled={offline}
+                          onPress={() => {
+                            goToQuestion(i);
+                            setPaletteOpen(false);
                           }}
+                          style={[
+                            styles.palCell,
+                            cur
+                              ? {
+                                  borderColor: PRIMARY.solid,
+                                  borderWidth: 2,
+                                  backgroundColor: PRIMARY.soft,
+                                }
+                              : done
+                                ? { backgroundColor: PRIMARY.solid, borderColor: PRIMARY.solid }
+                                : null,
+                          ]}
                         >
-                          {i + 1}
-                        </Text>
-                      </Touchable>
-                    );
-                  })}
+                          <Text
+                            style={{
+                              fontFamily: FONTS.monoBold,
+                              fontSize: 13,
+                              color: cur ? PRIMARY.ink : done ? '#fff' : T.muted,
+                            }}
+                          >
+                            {i + 1}
+                          </Text>
+                        </Touchable>
+                      );
+                    };
+                    return groups.map((g) => (
+                      <View key={`${g.name}-${g.indices[0] ?? 0}`} style={{ gap: 7 }}>
+                        {showHeads ? (
+                          <Text style={styles.partHeadName}>{g.name.toUpperCase()}</Text>
+                        ) : null}
+                        <View style={styles.palGrid}>{g.indices.map(cell)}</View>
+                      </View>
+                    ));
+                  })()}
                 </View>
                 {/* Status legend — matches the palette cell states. */}
                 <View style={styles.palLegend}>
@@ -2387,7 +2676,7 @@ const SubjectiveFlow = ({
                     <View style={styles.summaryRow}>
                       <Text style={styles.summaryL}>Files attached</Text>
                       <Text style={styles.summaryV}>
-                        {bulkAttachments.length} of {exam.upload.maxFiles}
+                        {bulkFileCount} of {exam.upload.maxFiles}
                       </Text>
                     </View>
                   ) : (
@@ -2485,6 +2774,18 @@ const SubjectiveFlow = ({
             name={viewTarget?.name}
             onClose={() => setViewTarget(null)}
           />
+          {/* Question-image preview (SUB issue 28). It's zIndex 100 — above the blocking overlays
+              (zIndex 50) — so hide it while any blocker is up, or an open preview would cover the
+              tab-switch / call / lockdown / permission / reconnect overlay. */}
+          {imageViewer &&
+          !blurOverlay &&
+          !splitScreenOverlay &&
+          !lockdownOverlay &&
+          !callOverlay &&
+          !permOverlay &&
+          !reconnectOverlay ? (
+            <ImageViewer uri={imageViewer} onClose={() => setImageViewer(null)} />
+          ) : null}
         </View>
       </ExamSessionGuard>
     );
@@ -2494,13 +2795,21 @@ const SubjectiveFlow = ({
   if (screen === 'receipt') {
     const summary =
       mode === 'bulk'
-        ? `${bulkAttachments.length} file${bulkAttachments.length !== 1 ? 's' : ''} uploaded · combined submission`
+        ? `${bulkFileCount} file${bulkFileCount !== 1 ? 's' : ''} uploaded · combined submission`
         : // Count what actually reached the server (saved answers), so it matches the
           // faculty side — not local typed text. Fixes "0 of 3" when Q1 was auto-saved
           // on timer expiry.
           `${completedCount} of ${exam.qCount} submitted${
             fileCount > 0 ? ` · ${fileCount} file${fileCount !== 1 ? 's' : ''} attached` : ''
           }`;
+    // Faculty ended the test / removed the student over realtime → don't present it as a normal
+    // "Answers submitted" success: the work IS saved, but the reason differs (handoff §5).
+    const endedTitle =
+      endedVariant === 'removed'
+        ? 'Faculty removed you from this test'
+        : endedVariant === 'ended'
+          ? 'Faculty ended this test'
+          : null;
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <View style={styles.head}>
@@ -2508,7 +2817,9 @@ const SubjectiveFlow = ({
             <Icon.back size={16} color={T.muted} />
           </Touchable>
           <View style={{ flex: 1 }}>
-            <Text style={styles.headTitle}>Submission received</Text>
+            <Text style={styles.headTitle}>
+              {endedTitle ? 'Test ended' : 'Submission received'}
+            </Text>
             <Text style={styles.headSub}>{exam.title}</Text>
           </View>
         </View>
@@ -2521,14 +2832,17 @@ const SubjectiveFlow = ({
               <Icon.check size={25} color={ST.success} strokeWidth={2.4} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.receiptTitle}>Answers submitted</Text>
+              <Text style={styles.receiptTitle}>
+                {endedTitle ? 'Your work was saved' : 'Answers submitted'}
+              </Text>
               <Text style={styles.receiptSub}>{summary}</Text>
             </View>
           </View>
           {/* Faculty ended / removed via realtime — the reason the test was submitted for you. */}
           {endedVariant ? (
             <View style={{ marginTop: 12 }}>
-              <FacultyEndedNotice variant={endedVariant} />
+              {/* Distinct heading per reason (matches web); the shared body copy stays. */}
+              <FacultyEndedNotice variant={endedVariant} title={endedTitle ?? undefined} />
             </View>
           ) : null}
         </View>
@@ -2741,7 +3055,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   numSmText: { fontFamily: FONTS.monoBold, fontSize: 11, color: PRIMARY.ink },
-  secT: { flex: 1, fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
+  // Name + part instructions stacked; the column (not the Text) takes the row's free width.
+  secBody: { flex: 1, minWidth: 0, gap: 3 },
+  secT: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
+  secIns: { fontSize: 12, color: T.muted, lineHeight: 18 },
   secR: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.mutedSoft },
   insHead: {
     flexDirection: 'row',
@@ -2905,6 +3222,29 @@ const styles = StyleSheet.create({
   netText: { flex: 1, fontFamily: FONTS.sansSemibold, fontSize: 12 },
   // perq
   qmeta: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 12 },
+  // Part-instructions note under the question header (test screen).
+  partIns: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginBottom: 12,
+  },
+  partInsText: { flex: 1, fontSize: 12, color: T.muted, lineHeight: 17 },
+  // ⓘ hit target next to the PART label (small icon → pad it to a comfortable tap size).
+  partInsBtn: { padding: 6, margin: -6 },
+  // Part header in the one_go question list + the palette (parts segregation).
+  partHead: { gap: 3, paddingHorizontal: 2 },
+  partHeadName: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 11,
+    color: PRIMARY.ink,
+    letterSpacing: 0.5,
+  },
+  partHeadIns: { fontSize: 12, color: T.muted, lineHeight: 18 },
   qmetaSm: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
   label: { fontFamily: FONTS.monoBold, fontSize: 10.5, color: T.muted, letterSpacing: 0.4 },
   marks: { marginLeft: 'auto', fontFamily: FONTS.monoBold, fontSize: 11.5, color: PRIMARY.ink },

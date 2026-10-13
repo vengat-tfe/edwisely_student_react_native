@@ -117,8 +117,13 @@ export interface RawCheckpoint {
   due_date: string;
   gated: number; // 0 | 1
   max_marks: number;
+  /** Faculty-configured attachment limits for THIS checkpoint (get_project_details). */
+  max_files?: number | null;
+  max_size_mb?: number | null;
   status: string; // OPEN | (LOCKED/SUBMITTED/GRADED TBD)
-  submission_formats: string[];
+  /** Usually a string array; some rows come back as a Postgres array literal ("{pdf,docx}",
+   *  "{}") or null — normalized in adapters.ts. */
+  submission_formats: string[] | string | null;
   submission: RawSubmission | null;
   grade: RawGrade | null;
   rubric?: RawRubricCriterion[] | null;
@@ -267,7 +272,68 @@ export interface RawFacultyRef {
   name: string;
 }
 
-export interface RawFaculties {
-  same_dept: RawFacultyRef[];
-  other_dept: RawFacultyRef[];
+/** get_faculties. V3 returns a FLAT array `[{ id, name }]` (all college accounts); older
+ *  builds split it into same/other department. Both shapes are accepted. */
+export type RawFaculties =
+  | RawFacultyRef[]
+  | { same_dept?: RawFacultyRef[] | null; other_dept?: RawFacultyRef[] | null };
+
+// ── Multipart checkpoint submission (MULTIPART_UPLOAD_FRONTEND_HANDOFF) ──
+// Files go device → S3 directly via presigned part URLs; only JSON passes through the API.
+
+/** One presigned S3 UploadPart URL (part_number is 1-based). */
+export interface RawMultipartPart {
+  part_number: number;
+  url: string;
+}
+
+/** submit_checkpoint_multipart_initiate → data.files[] — one S3 multipart upload per file.
+ *  `parts` is sized to the checkpoint's MAX file size, so it can hold more URLs than a
+ *  given file needs — upload only ceil(fileSize / part_size) of them. */
+export interface RawMultipartFile {
+  /** Index into the files_meta array sent to initiate. */
+  index: number;
+  file_name: string;
+  /** Display size ("6.4 MB") — echoed back untouched at complete. */
+  file_size: string;
+  key: string;
+  upload_id: string;
+  url: string;
+  part_size: number;
+  part_count: number;
+  parts: RawMultipartPart[];
+}
+
+export interface RawMultipartInit {
+  /** 10 MiB (10485760) — the slice size every part must use. */
+  part_size: number;
+  files: RawMultipartFile[];
+}
+
+/** A part that was actually uploaded — `etag` is lowercase and kept verbatim (with quotes). */
+export interface RawMultipartCompletedPart {
+  part_number: number;
+  etag: string;
+}
+
+/** complete → uploaded_files[] entry. */
+export interface RawMultipartUploadedFile {
+  key: string;
+  upload_id: string;
+  file_name: string;
+  file_size: string;
+  parts: RawMultipartCompletedPart[];
+}
+
+/** A previously-submitted attachment carried over unchanged into a resubmission. */
+export interface RawKeptAttachment {
+  url: string;
+  file_name: string;
+  file_size: string | null;
+}
+
+/** complete → data. */
+export interface RawSubmitResult {
+  submission_id: number;
+  is_late: number;
 }

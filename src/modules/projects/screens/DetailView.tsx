@@ -9,11 +9,11 @@ import { Avatar, ClampText, Eyebrow, GradientBg, Ring } from '../components';
 import {
   canSetMentor,
   isGroupP,
-  MENTOR_SCOPE,
   mentorLocked,
   mentorMode,
   mentorNominationsOf,
   mentorOf,
+  mIni,
   prBufferScopeNote,
   prDerive,
   prFmtDate,
@@ -28,7 +28,7 @@ import {
 } from '../data/projects';
 import { Icon } from '../Icons';
 import { colorForName, FONTS, inkOn, ORANGE, PT, ST, T } from '../theme';
-import type { MentorLogEntry, MentorNominationStatus, Project } from '../types';
+import type { MentorLogEntry, MentorNominationStatus, PendingInvite, Project } from '../types';
 
 /** Status pill styling for the nomination-history rows (mirrors web's Pending/Approved/
  *  Rejected badges). */
@@ -65,56 +65,69 @@ interface Handlers {
   onFeedback: (sid: string) => void;
   onFormGroup: () => void;
   onInviteMore: () => void;
-  onAcceptInvite: () => void;
-  onDeclineInvite: () => void;
+  /** Bound to a SPECIFIC invitation — several can be pending at once (#89). */
+  onAcceptInvite: (inv: PendingInvite) => void;
+  onDeclineInvite: (inv: PendingInvite) => void;
   onLeaveGroup: () => void;
   onChooseMentor: () => void;
   onOpenMentorLog: () => void;
 }
 
+/** Web hides the mentor section entirely for a faculty-mapped project until a mentor has
+ *  actually been assigned — there's nothing for the student to do or read there. */
+const hasMentorSection = (p: Project): boolean => {
+  const md = mentorMode(p);
+  if (!md) return false;
+  if (md === 'mapped') return !!mentorOf(p) || mentorNominationsOf(p).length > 0;
+  return true;
+};
+
+/**
+ * Mentor card — laid out 1:1 with web across all three mentoring modes:
+ *   • current mentor row: name + inline source pill ("Suggested pool" …), "role · affiliation",
+ *     Change on the right. Only an ASSIGNED / APPROVED mentor appears here — a pending
+ *     nomination is never promoted to "your mentor"; it lives in Nomination history.
+ *   • no mentor yet: a dashed box — title, one line, "Add a mentor" button stacked.
+ *   • one plain note, then Nomination history as bordered cards.
+ * No mode pill and no session change-log link (web shows neither). `log` / `onLog` are
+ * still accepted from callers but no longer rendered.
+ */
 const MentorBlock = ({
   p,
-  log,
   onChoose,
-  onLog,
 }: {
   p: Project;
-  log: MentorLogEntry[];
+  log?: MentorLogEntry[];
   onChoose: () => void;
-  onLog: () => void;
+  onLog?: () => void;
 }): JSX.Element => {
   const m = mentorOf(p);
   const can = canSetMentor(p);
   const md = mentorMode(p);
-  // Once anyone in the group submits a checkpoint the mentor locks (no add/change) — the
-  // student can still see the full nomination history below (matches web).
+  // GROUP projects lock at the first submission (see mentorLocked) — the student can still
+  // read the nomination history below.
   const locked = mentorLocked(p);
   const noms = mentorNominationsOf(p);
-  const scope = md ? MENTOR_SCOPE[md] : null;
   const srcTone = m && m.source === 'external' ? ORANGE : PT;
-  const pending = m?.status === 'pending';
-  const addLabel = md === 'pool' ? 'Claim mentor' : 'Add mentor';
+  const addSub =
+    md === 'pool'
+      ? 'Claim a mentor from the suggested pool.'
+      : 'Add any college faculty member or an external contact.';
+  // Web: "You can set or change this mentor any time before the project closes." Groups
+  // lock at the first submission instead, so say that for them.
+  const note = can
+    ? isGroupP(p)
+      ? 'Anyone in your group can set or change this mentor until the first submission.'
+      : 'You can set or change this mentor any time before the project closes.'
+    : md === 'mapped' && m
+      ? `Assigned by your faculty — contact ${p.from} to request a change.`
+      : locked && md !== 'mapped'
+        ? 'Mentor is locked after submission — no changes possible.'
+        : null;
 
   return (
     <View>
-      <View style={styles.mentorHead}>
-        <Eyebrow>Mentor</Eyebrow>
-        {scope ? (
-          <View style={styles.scopePill}>
-            <Text style={styles.scopePillText}>{scope.label}</Text>
-          </View>
-        ) : null}
-        {log.length > 0 ? (
-          <Touchable
-            accessibilityLabel="Mentor log"
-            onPress={onLog}
-            style={[styles.row1, { marginLeft: 'auto' }]}
-          >
-            <Icon.clock size={12} color={T.mutedSoft} />
-            <Text style={styles.logLink}>Log · {log.length}</Text>
-          </Touchable>
-        ) : null}
-      </View>
+      <Eyebrow style={{ marginBottom: 12 }}>Mentor</Eyebrow>
 
       {m ? (
         <View style={styles.row1Top}>
@@ -124,22 +137,17 @@ const MentorBlock = ({
           <View style={{ flex: 1, minWidth: 0 }}>
             <View style={styles.mentorNameRow}>
               <Text style={styles.mentorName}>{m.name}</Text>
-              {pending ? (
-                <View style={styles.pendingPill}>
-                  <Icon.clock size={9} color={ST.warning} />
-                  <Text style={styles.pendingText}>Pending</Text>
-                </View>
-              ) : null}
+              <View style={[styles.srcPill, { backgroundColor: srcTone.soft }]}>
+                <Text style={[styles.srcPillText, { color: srcTone.ink }]}>
+                  {srcLabelOf(m.source)}
+                </Text>
+              </View>
             </View>
-            <Text style={styles.mentorRole}>
-              {m.role}
-              {m.affiliation ? ` · ${m.affiliation}` : ''}
-            </Text>
-            <View style={[styles.srcPill, { backgroundColor: srcTone.soft }]}>
-              <Text style={[styles.srcPillText, { color: srcTone.ink }]}>
-                {srcLabelOf(m.source)}
+            {[m.role, m.affiliation].some((v) => v?.trim()) ? (
+              <Text style={styles.mentorRole}>
+                {[m.role, m.affiliation].filter((v) => v?.trim()).join(' · ')}
               </Text>
-            </View>
+            ) : null}
           </View>
           {can ? (
             <Touchable
@@ -154,55 +162,37 @@ const MentorBlock = ({
         </View>
       ) : can ? (
         <View style={styles.noMentorBox}>
-          <View style={styles.noMentorIcon}>
-            <Icon.user size={16} color={PT.solid} />
-          </View>
-          <View style={{ flex: 1, minWidth: 110 }}>
-            <Text style={styles.noMentorTitle}>No mentor yet</Text>
-            <Text style={styles.noMentorSub}>
-              {md === 'pool' ? 'Claim a slot from the pool.' : 'Add college faculty or external.'}
-            </Text>
-          </View>
-          <Touchable accessibilityLabel={addLabel} onPress={onChoose} style={styles.addMentorBtn}>
-            <Icon.plus size={14} color={inkOn(PT.solid)} />
-            <Text style={[styles.addMentorText, { color: inkOn(PT.solid) }]}>{addLabel}</Text>
+          <Text style={styles.noMentorTitle}>No mentor yet</Text>
+          <Text style={styles.noMentorSub}>{addSub}</Text>
+          <Touchable
+            accessibilityLabel="Add a mentor"
+            onPress={onChoose}
+            style={styles.addMentorBtn}
+          >
+            <Text style={[styles.addMentorText, { color: inkOn(PT.solid) }]}>Add a mentor</Text>
           </Touchable>
         </View>
-      ) : md === 'mapped' ? (
-        <Text style={styles.mentorMuted}>
-          Your faculty hasn’t assigned a mentor for your group yet.
-        </Text>
-      ) : locked ? null : (
+      ) : md === 'mapped' || locked ? null : (
         <Text style={styles.mentorMuted}>
           No mentor assigned. Contact {p.from} if your project needs one.
         </Text>
       )}
 
-      {/* Locked after the first submission — no add/change offered (matches web). */}
-      {locked && md !== 'mapped' ? (
-        <View style={styles.mentorNoteRow}>
-          <Icon.shield size={12} color={T.mutedSoft} style={{ marginTop: 1 }} />
-          <Text style={styles.mentorNote}>
-            Mentor is locked after submission — no changes possible.
-          </Text>
-        </View>
-      ) : null}
+      {note ? <Text style={styles.mentorNote}>{note}</Text> : null}
 
-      {/* Nomination history — every request the group made, with its approval status. */}
+      {/* Nomination history — every request made, each with its approval status. */}
       {noms.length > 0 ? (
         <View style={styles.nomHistory}>
-          <Eyebrow style={{ marginBottom: 8 }}>Nomination history · {noms.length}</Eyebrow>
+          <Eyebrow style={{ marginBottom: 10 }}>Nomination history · {noms.length}</Eyebrow>
           {noms.map((n, i) => {
             const nm = NOM_META[n.status];
             return (
-              <View key={i} style={[styles.nomRow, i ? styles.nomDivider : null]}>
+              <View key={i} style={styles.nomCard}>
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.nomName} numberOfLines={1}>
                     {n.name}
-                    {n.email ? <Text style={styles.nomEmail}>{`   ${n.email}`}</Text> : null}
                   </Text>
-                  {/* Only render meta when role/org actually exist — never the literal
-                      "undefined · undefined" the web shows for an empty nomination. */}
+                  {/* Only when role/org actually exist — never "undefined · undefined". */}
                   {n.role || n.org ? (
                     <Text style={styles.nomMeta} numberOfLines={1}>
                       {[n.role, n.org].filter(Boolean).join(' · ')}
@@ -215,26 +205,6 @@ const MentorBlock = ({
               </View>
             );
           })}
-        </View>
-      ) : null}
-
-      {md === 'mapped' ? (
-        <View style={styles.mentorNoteRow}>
-          <Icon.shield size={12} color={T.mutedSoft} style={{ marginTop: 1 }} />
-          <Text style={styles.mentorNote}>
-            Assigned by your faculty — contact {p.from} to request a change.
-          </Text>
-        </View>
-      ) : can ? (
-        <View style={styles.mentorNoteRow}>
-          <Icon.shield size={12} color={T.mutedSoft} style={{ marginTop: 1 }} />
-          <Text style={styles.mentorNote}>
-            {(scope ? scope.hint + ' ' : '') +
-              (isGroupP(p)
-                ? 'Anyone in your group can change it — every change is logged.'
-                : 'Changes are logged.') +
-              (md === 'student-sourced' ? ` ${p.from} approves it.` : '')}
-          </Text>
         </View>
       ) : null}
     </View>
@@ -288,7 +258,11 @@ export const DetailView = ({
   const gradedMax = gradedSteps.reduce((a, s) => a + s.maxMarks, 0);
   const firstSub = p.steps.some((s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded');
   const deadline = p.formationDeadlineISO ? new Date(p.formationDeadlineISO).getTime() : null;
-  const editable = (!deadline || Date.now() < deadline) && !firstSub;
+  // Team changes (invite / accept / leave) also stop at the project's own end_time. The
+  // late buffer only extends SUBMISSION — it must not re-open "Invite more" (#104).
+  const projectEnd = new Date(p.timeline.endISO).getTime();
+  const pastEnd = !Number.isNaN(projectEnd) && Date.now() > projectEnd;
+  const editable = (!deadline || Date.now() < deadline) && !firstSub && !pastEnd;
 
   return (
     <View style={styles.screen}>
@@ -412,7 +386,7 @@ export const DetailView = ({
         {isGroup ? (
           <GroupSection p={p} st={st} editable={editable} h={h} mentorLog={mentorLog} />
         ) : null}
-        {!isGroup && mentorMode(p) ? (
+        {!isGroup && hasMentorSection(p) ? (
           <View style={styles.card}>
             <MentorBlock
               p={p}
@@ -529,12 +503,20 @@ export const DetailView = ({
                             its own line when it no longer fits beside the due date, and the
                             text then wraps across as many lines as it needs (never clipped,
                             never ellipsised). */}
-                        <View style={styles.stepFormatRow}>
-                          <Icon.docs size={12} color={T.mutedSoft} style={styles.stepFormatIcon} />
-                          <Text style={styles.stepFormats}>
-                            {s.formats.map((f) => '.' + f).join(' ')}
-                          </Text>
-                        </View>
+                        {/* Hidden when the checkpoint restricts nothing — an empty list used
+                            to leak through as a literal "{ }" (#105). */}
+                        {s.formats.length > 0 ? (
+                          <View style={styles.stepFormatRow}>
+                            <Icon.docs
+                              size={12}
+                              color={T.mutedSoft}
+                              style={styles.stepFormatIcon}
+                            />
+                            <Text style={styles.stepFormats}>
+                              {s.formats.map((f) => '.' + f).join(' ')}
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
 
                       {/* Rubric criteria the step is graded on — shown as chips (criterion ·
@@ -578,7 +560,8 @@ export const DetailView = ({
                               its natural width and stays vertically centred beside it. */}
                           <Icon.check size={14} color={PT.solid} />
                           <Text style={styles.submittedText}>
-                            Submitted{s.sub?.late ? ' · late' : ''} — awaiting grade.
+                            Submitted{s.sub?.submittedAt ? ` ${prFmtDate(s.sub.submittedAt)}` : ''}
+                            {s.sub?.late ? ' · late' : ''} — awaiting grade.
                           </Text>
                           <Touchable
                             accessibilityLabel={
@@ -663,74 +646,35 @@ const GroupSection = ({
   if (p.mode.kind !== 'group') return null;
   const studentFormed = p.mode.formation === 'student-formed';
 
-  // 1) invited
-  if (studentFormed && !p.myGroup && p.pendingInvite) {
-    const inv = p.pendingInvite;
-    const roster = [
-      { name: inv.from, av: inv.fromAv, lead: true, pending: false },
-      ...inv.members.map((m) => ({ ...m, lead: false })),
-    ];
-    // Real numbers, never inferred from the visible roster: how many have actually
-    // accepted (incl. the inviter) vs. the team size faculty configured. The old
-    // "member N of an N-person team" counted only accepted members, so a creator with
-    // four outstanding invitations read as a 2-person team.
-    const confirmed = inv.confirmedCount ?? roster.filter((m) => !m.pending).length;
-    const maxSize = p.mode.kind === 'group' ? p.mode.groupSize.max : confirmed;
+  // 1) invited — one card per pending invitation, all visible together (#89). Accepting one
+  //    makes the backend auto-decline the rest, so say so when there are several.
+  const invites = p.pendingInvites?.length
+    ? p.pendingInvites
+    : p.pendingInvite
+      ? [p.pendingInvite]
+      : [];
+  if (studentFormed && !p.myGroup && invites.length > 0) {
     return (
-      <View
-        style={[styles.card, { backgroundColor: ORANGE.soft, borderColor: `${ORANGE.solid}55` }]}
-      >
-        <View style={styles.inviteHead}>
-          <View style={styles.inviteIcon}>
-            <Icon.mail size={15} color={ORANGE.solid} />
+      <View style={{ gap: 12 }}>
+        {invites.length > 1 ? (
+          <View style={styles.multiInviteNote}>
+            <Icon.mail size={14} color={ORANGE.ink} style={{ marginTop: 1 }} />
+            <Text style={styles.multiInviteText}>
+              You have {invites.length} group invitations. Accepting one automatically declines the
+              others.
+            </Text>
           </View>
-          <Text style={styles.inviteTitle}>{inv.from} invited you to their group</Text>
-        </View>
-        <Text style={styles.inviteBody}>
-          Accepting joins you to {inv.from}&apos;s team — currently {confirmed} of up to {maxSize}{' '}
-          member{maxSize === 1 ? '' : 's'}. You can decline with a note instead.
-        </Text>
-        <View style={styles.rosterRow}>
-          {roster.map((m, i) => (
-            <View key={i} style={[styles.rosterMember, m.pending ? styles.rosterPending : null]}>
-              <Avatar initials={m.av} size={30} tone={colorForName(m.name)} />
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.rosterName} numberOfLines={2}>
-                  {m.name}
-                </Text>
-                {/* The invitation payload only says WHO invited you (invited_by), not who
-                    created the group — so this row is the inviter, who may not be the
-                    creator. Label it accurately as the inviter, not "Group creator"
-                    (the real creator shows once you accept and the group loads). ISS_003. */}
-                {m.lead ? <Text style={styles.rosterRole}>Invited you</Text> : null}
-                {m.pending ? <Text style={styles.rosterRole}>Invite pending</Text> : null}
-              </View>
-            </View>
-          ))}
-        </View>
-        {editable ? (
-          <View style={styles.inviteBtns}>
-            <Touchable
-              accessibilityLabel="Accept and join"
-              onPress={h.onAcceptInvite}
-              style={styles.acceptBtn}
-            >
-              <Icon.check size={15} color={inkOn(PT.solid)} />
-              <Text style={[styles.acceptText, { color: inkOn(PT.solid) }]}>Accept &amp; join</Text>
-            </Touchable>
-            <Touchable
-              accessibilityLabel="Decline"
-              onPress={h.onDeclineInvite}
-              style={styles.declineBtn}
-            >
-              <Text style={styles.declineText}>Decline…</Text>
-            </Touchable>
-          </View>
-        ) : (
-          <Text style={styles.closedNote}>
-            The team-formation window has closed — this invitation can no longer be accepted.
-          </Text>
-        )}
+        ) : null}
+        {invites.map((inv, idx) => (
+          <InviteCard
+            key={String(inv.invitationId ?? `${inv.from}-${idx}`)}
+            p={p}
+            inv={inv}
+            editable={editable}
+            onAccept={() => h.onAcceptInvite(inv)}
+            onDecline={() => h.onDeclineInvite(inv)}
+          />
+        ))}
       </View>
     );
   }
@@ -786,32 +730,28 @@ const GroupSection = ({
     const iAmCreator = g.members.some((m) => m.you && m.role === 'Creator');
     const confirmedCount = g.members.filter((m) => !m.pending).length;
     const canLeave = !iAmCreator || confirmedCount > 1;
-    const showMentor =
-      !!mentorOf(p) ||
-      canSetMentor(p) ||
-      mentorMode(p) === 'mapped' ||
-      mentorNominationsOf(p).length > 0;
+    const showMentor = !!mentorOf(p) || canSetMentor(p) || mentorNominationsOf(p).length > 0;
     return (
       <View style={styles.card}>
+        {/* Header — web: "YOUR GROUP · GROUP 2" on one line, formation on the right. */}
         <View style={styles.groupHead}>
-          <Eyebrow>Your group{g.name ? ` · ${g.name}` : ''}</Eyebrow>
+          <Eyebrow>Your group{g.name?.trim() ? ` · ${g.name.trim()}` : ''}</Eyebrow>
           <Text style={styles.groupSource}>
             {p.mode.kind === 'group' && p.mode.formation === 'faculty-defined'
               ? 'Assigned by faculty'
               : 'Student-formed'}
           </Text>
         </View>
+        {/* Members — web lists everyone by name (yourself included) with Confirmed /
+            Awaiting; no "You" / "Creator" labels. */}
         <View>
           {g.members.map((m, i) => (
             <View key={i} style={[styles.memberRow, i ? styles.memberDivider : null]}>
-              <Avatar
-                initials={m.you ? 'You' : m.av}
-                size={32}
-                tone={m.you ? PT : colorForName(m.name)}
-              />
+              <Avatar initials={m.av} size={32} tone={colorForName(m.name)} />
               <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.memberName}>{m.you ? 'You' : m.name}</Text>
-                {m.role ? <Text style={styles.memberRole}>{m.role}</Text> : null}
+                <Text style={styles.memberName} numberOfLines={1}>
+                  {m.name}
+                </Text>
               </View>
               {m.pending ? (
                 <View style={[styles.memberPill, { backgroundColor: ST.warningSoft }]}>
@@ -821,18 +761,48 @@ const GroupSection = ({
               ) : (
                 <View style={[styles.memberPill, { backgroundColor: ST.successSoft }]}>
                   <Icon.check size={11} color={ST.success} />
-                  <Text style={[styles.memberPillText, { color: ST.success }]}>
-                    {m.you ? 'You' : 'Confirmed'}
-                  </Text>
+                  <Text style={[styles.memberPillText, { color: ST.success }]}>Confirmed</Text>
                 </View>
               )}
             </View>
           ))}
         </View>
+        {pendingCount > 0 ? (
+          <View style={styles.waitingBox}>
+            <Icon.clock size={14} color={ST.warning} style={{ marginTop: 1 }} />
+            <Text style={styles.waitingText}>
+              Waiting for {pendingCount} classmate{pendingCount === 1 ? '' : 's'} to accept your
+              invite. They can decline with a note — you&apos;ll be able to invite someone else
+              until the team locks.
+            </Text>
+          </View>
+        ) : null}
+        {/* Declined invitations — one row each: name + roll, the reason if one was given,
+            and a Declined pill (web). */}
+        {(p.rejectedInvites ?? []).map((r, i) => (
+          <View key={`${r.name}-${i}`} style={styles.declinedCard}>
+            <View style={styles.declinedAvatar}>
+              <Text style={styles.declinedAvatarText}>{mIni(r.name) || '?'}</Text>
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.declinedName} numberOfLines={1}>
+                {r.name}
+                {r.roll ? <Text style={styles.declinedRoll}>{`  ${r.roll}`}</Text> : null}
+              </Text>
+              {r.note ? <Text style={styles.declinedNote}>“{r.note}”</Text> : null}
+            </View>
+            <View style={styles.declinedPill}>
+              <Icon.x size={11} color={ST.danger} />
+              <Text style={styles.declinedPillText}>Declined</Text>
+            </View>
+          </View>
+        ))}
+        {/* Footer — web: "1 / 4 members · 2 awaiting" (confirmed only) + Invite more. */}
         {studentFormed ? (
           <View style={styles.inviteRow}>
             <Text style={styles.memberCount}>
-              {g.members.length} / {gs.max} members
+              {confirmedCount} / {gs.max} members
+              {pendingCount > 0 ? ` · ${pendingCount} awaiting` : ''}
             </Text>
             {canInviteMore ? (
               <Touchable
@@ -840,34 +810,10 @@ const GroupSection = ({
                 onPress={h.onInviteMore}
                 style={styles.inviteMoreBtn}
               >
-                <Icon.plus size={14} color={inkOn(PT.solid)} />
+                <Icon.userPlus size={15} color={inkOn(PT.solid)} />
                 <Text style={[styles.inviteMoreText, { color: inkOn(PT.solid) }]}>Invite more</Text>
               </Touchable>
             ) : null}
-          </View>
-        ) : null}
-        {pendingCount > 0 ? (
-          <View style={styles.waitingBox}>
-            <Icon.clock size={14} color={ST.warning} style={{ marginTop: 1 }} />
-            <Text style={styles.waitingText}>
-              Waiting for {pendingCount} classmate(s) to respond.
-              {freeSlots > 0
-                ? ` You can still invite ${freeSlots} more, or a slot frees up if someone declines.`
-                : ' If someone declines, that slot frees up to invite another (until the team locks).'}
-            </Text>
-          </View>
-        ) : null}
-        {p.rejectedInvites && p.rejectedInvites.length > 0 ? (
-          <View style={styles.rejectedBox}>
-            <Text style={styles.rejectedTitle}>Rejected</Text>
-            {p.rejectedInvites.map((r, i) => (
-              <View key={i} style={[styles.rejectedRow, i ? styles.rejectedDivider : null]}>
-                <Text style={styles.rejectedName}>
-                  {r.name}
-                  <Text style={styles.rejectedNote}>{`  —  ${r.note || 'No reason given'}`}</Text>
-                </Text>
-              </View>
-            ))}
           </View>
         ) : null}
         {showMentor ? (
@@ -915,6 +861,83 @@ const GroupSection = ({
     );
   }
   return null;
+};
+
+/** A single pending group invitation — roster, real member counts, accept / decline. */
+const InviteCard = ({
+  p,
+  inv,
+  editable,
+  onAccept,
+  onDecline,
+}: {
+  p: Project;
+  inv: PendingInvite;
+  editable: boolean;
+  onAccept: () => void;
+  onDecline: () => void;
+}): JSX.Element => {
+  const roster = [
+    { name: inv.from, av: inv.fromAv, lead: true, pending: false },
+    ...inv.members.map((m) => ({ ...m, lead: false })),
+  ];
+  // Real numbers, never inferred from the visible roster: how many have actually
+  // accepted (incl. the inviter) vs. the team size faculty configured. The old
+  // "member N of an N-person team" counted only accepted members, so a creator with
+  // four outstanding invitations read as a 2-person team.
+  const confirmed = inv.confirmedCount ?? roster.filter((m) => !m.pending).length;
+  const maxSize = p.mode.kind === 'group' ? p.mode.groupSize.max : confirmed;
+  return (
+    <View style={[styles.card, { backgroundColor: ORANGE.soft, borderColor: `${ORANGE.solid}55` }]}>
+      <View style={styles.inviteHead}>
+        <View style={styles.inviteIcon}>
+          <Icon.mail size={15} color={ORANGE.solid} />
+        </View>
+        <Text style={styles.inviteTitle}>{inv.from} invited you to their group</Text>
+      </View>
+      <Text style={styles.inviteBody}>
+        Accepting joins you to {inv.from}&apos;s team — currently {confirmed} of up to {maxSize}{' '}
+        member{maxSize === 1 ? '' : 's'}. You can decline with a note instead.
+      </Text>
+      <View style={styles.rosterRow}>
+        {roster.map((m, i) => (
+          <View key={i} style={[styles.rosterMember, m.pending ? styles.rosterPending : null]}>
+            <Avatar initials={m.av} size={30} tone={colorForName(m.name)} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.rosterName} numberOfLines={2}>
+                {m.name}
+              </Text>
+              {/* The invitation payload only says WHO invited you (invited_by), not who
+                  created the group — so this row is the inviter, who may not be the
+                  creator. Label it accurately as the inviter, not "Group creator"
+                  (the real creator shows once you accept and the group loads). ISS_003. */}
+              {m.lead ? <Text style={styles.rosterRole}>Invited you</Text> : null}
+              {m.pending ? <Text style={styles.rosterRole}>Invite pending</Text> : null}
+            </View>
+          </View>
+        ))}
+      </View>
+      {editable ? (
+        <View style={styles.inviteBtns}>
+          <Touchable
+            accessibilityLabel="Accept and join"
+            onPress={onAccept}
+            style={styles.acceptBtn}
+          >
+            <Icon.check size={15} color={inkOn(PT.solid)} />
+            <Text style={[styles.acceptText, { color: inkOn(PT.solid) }]}>Accept &amp; join</Text>
+          </Touchable>
+          <Touchable accessibilityLabel="Decline" onPress={onDecline} style={styles.declineBtn}>
+            <Text style={styles.declineText}>Decline…</Text>
+          </Touchable>
+        </View>
+      ) : (
+        <Text style={styles.closedNote}>
+          The team-formation window has closed — this invitation can no longer be accepted.
+        </Text>
+      )}
+    </View>
+  );
 };
 
 // MentorBlock is defined above; expose its styles via the shared sheet below.
@@ -984,28 +1007,7 @@ const styles = StyleSheet.create({
   instructionsText: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
   metaRow: { flexDirection: 'row', gap: 14, flexWrap: 'wrap', marginTop: 12 },
   metaLine: { fontSize: 11.5, color: T.muted },
-  // mentor block
-  mentorHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    marginBottom: 9,
-    flexWrap: 'wrap',
-  },
-  scopePill: {
-    backgroundColor: PT.soft,
-    paddingVertical: 2,
-    paddingHorizontal: 7,
-    borderRadius: 999,
-  },
-  scopePillText: {
-    fontSize: 8.5,
-    fontFamily: FONTS.monoBold,
-    color: PT.ink,
-    textTransform: 'uppercase',
-    letterSpacing: 0.3,
-  },
-  logLink: { fontSize: 11, fontFamily: FONTS.sansSemibold, color: T.muted },
+  // mentor block — 1:1 with web
   mentorAvatar: {
     width: 36,
     height: 36,
@@ -1013,98 +1015,66 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  mentorNameRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
-  mentorName: { fontSize: 13.5, fontFamily: FONTS.sansSemibold, color: T.ink },
-  pendingPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    backgroundColor: ST.warningSoft,
-    paddingVertical: 2,
-    paddingHorizontal: 6,
-    borderRadius: 5,
-  },
-  pendingText: {
-    fontSize: 8.5,
-    fontFamily: FONTS.monoBold,
-    color: ST.warning,
-    textTransform: 'uppercase',
-  },
-  mentorRole: { fontSize: 11.5, color: T.muted },
-  srcPill: {
-    alignSelf: 'flex-start',
-    marginTop: 4,
-    paddingVertical: 2,
-    paddingHorizontal: 7,
-    borderRadius: 5,
-  },
-  srcPillText: {
-    fontSize: 8.5,
-    fontFamily: FONTS.monoBold,
-    textTransform: 'uppercase',
-    letterSpacing: 0.3,
-  },
+  mentorNameRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  mentorName: { fontSize: 14.5, fontFamily: FONTS.sansSemibold, color: T.ink },
+  mentorRole: { fontSize: 12, color: T.muted, marginTop: 2 },
+  // Source label sits INLINE beside the name ("Suggested pool"), web-style.
+  srcPill: { paddingVertical: 2, paddingHorizontal: 8, borderRadius: 6 },
+  srcPillText: { fontSize: 10.5, fontFamily: FONTS.monoBold, letterSpacing: 0.2 },
   changeBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    height: 32,
-    paddingHorizontal: 12,
-    borderRadius: 9,
+    gap: 6,
+    height: 36,
+    paddingHorizontal: 14,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: T.line,
     backgroundColor: T.surface,
   },
-  changeText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: T.ink },
+  changeText: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.ink },
+  // "No mentor yet": dashed box with title, one line and the button STACKED (web).
   noMentorBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    padding: 11,
-    backgroundColor: PT.soft,
+    gap: 6,
+    padding: 14,
     borderWidth: 1,
-    borderColor: `${PT.solid}66`,
+    borderColor: T.line,
     borderStyle: 'dashed',
     borderRadius: 12,
-    flexWrap: 'wrap',
   },
-  noMentorIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: T.surface,
+  noMentorTitle: { fontSize: 14, fontFamily: FONTS.sansSemibold, color: T.ink },
+  noMentorSub: { fontSize: 12.5, color: T.muted, lineHeight: 18 },
+  addMentorBtn: {
+    alignSelf: 'flex-start',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  noMentorTitle: { fontSize: 12.5, fontFamily: FONTS.sansBold, color: T.ink },
-  noMentorSub: { fontSize: 11, color: T.muted },
-  addMentorBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    height: 36,
-    paddingHorizontal: 13,
-    borderRadius: 9,
+    height: 38,
+    paddingHorizontal: 16,
+    marginTop: 6,
+    borderRadius: 10,
     backgroundColor: PT.solid,
   },
-  addMentorText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold },
+  addMentorText: { fontSize: 13, fontFamily: FONTS.sansSemibold },
   mentorMuted: { fontSize: 12, color: T.muted },
-  mentorNoteRow: { flexDirection: 'row', gap: 6, marginTop: 9 },
-  mentorNote: { flex: 1, fontSize: 11, color: T.mutedSoft, lineHeight: 17 },
-  // nomination history (student-sourced): every request + its approval status
-  nomHistory: { marginTop: 12 },
-  nomRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9 },
-  nomDivider: { borderTopWidth: 1, borderTopColor: T.lineSoft },
-  nomName: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink },
-  nomEmail: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
-  nomMeta: { fontSize: 10.5, color: T.mutedSoft, marginTop: 2 },
-  nomPill: { flexShrink: 0, paddingVertical: 3, paddingHorizontal: 9, borderRadius: 999 },
-  nomPillText: {
-    fontSize: 9.5,
-    fontFamily: FONTS.monoBold,
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
+  mentorNote: { fontSize: 12, color: T.muted, lineHeight: 18, marginTop: 12 },
+  // nomination history: bordered cards — name, "role · org", status pill (web)
+  nomHistory: { marginTop: 16 },
+  nomCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 13,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 12,
+    backgroundColor: T.surface,
   },
+  nomName: { fontSize: 13.5, fontFamily: FONTS.sansSemibold, color: T.ink },
+  nomMeta: { fontSize: 11.5, color: T.muted, marginTop: 2 },
+  nomPill: { flexShrink: 0, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999 },
+  nomPillText: { fontSize: 10.5, fontFamily: FONTS.monoBold, letterSpacing: 0.2 },
   // group
   inviteHead: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 7 },
   inviteIcon: {
@@ -1150,6 +1120,15 @@ const styles = StyleSheet.create({
   },
   declineText: { fontSize: 13.5, fontFamily: FONTS.sansSemibold, color: T.muted },
   closedNote: { marginTop: 13, fontSize: 12, color: T.mutedSoft, fontStyle: 'italic' },
+  // Shown above the cards when several groups have invited the student (#89).
+  multiInviteNote: {
+    flexDirection: 'row',
+    gap: 8,
+    padding: 11,
+    borderRadius: 10,
+    backgroundColor: ORANGE.soft,
+  },
+  multiInviteText: { flex: 1, fontSize: 12, lineHeight: 18, color: ORANGE.ink },
   formTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
   closedBody: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
   groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 11 },
@@ -1176,27 +1155,42 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   waitingText: { flex: 1, fontSize: 11.5, color: T.ink, lineHeight: 18 },
-  // "Rejected" tile — same fill/border as the Leave button (danger-tinted surface + red
-  // border); title in the Leave red; names/notes in the Waiting tile's ink so only the
-  // heading reads as "danger".
-  rejectedBox: {
+  // Declined invitation row (web): pale-red card, soft-red initial, name + muted roll,
+  // optional reason, "✕ Declined" pill.
+  declinedCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
     marginTop: 11,
-    padding: 12,
-    borderRadius: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 13,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: `${ST.danger}55`,
-    backgroundColor: `${ST.danger}0C`,
+    borderColor: `${ST.danger}33`,
+    backgroundColor: `${ST.danger}0A`,
   },
-  rejectedTitle: {
-    fontSize: 12.5,
-    fontFamily: FONTS.sansBold,
-    color: ST.danger,
-    marginBottom: 6,
+  declinedAvatar: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: ST.dangerSoft,
   },
-  rejectedRow: { paddingVertical: 7 },
-  rejectedDivider: { borderTopWidth: 1, borderTopColor: `${ST.danger}22` },
-  rejectedName: { fontSize: 12, lineHeight: 18, color: T.ink, fontFamily: FONTS.sansSemibold },
-  rejectedNote: { color: T.ink, fontFamily: FONTS.sans },
+  declinedAvatarText: { fontSize: 12, fontFamily: FONTS.sansBold, color: ST.danger },
+  declinedName: { fontSize: 13.5, fontFamily: FONTS.sansSemibold, color: T.ink },
+  declinedRoll: { fontSize: 12, fontFamily: FONTS.sans, color: T.mutedSoft },
+  declinedNote: { fontSize: 12, color: T.muted, marginTop: 2 },
+  declinedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: 999,
+    backgroundColor: ST.dangerSoft,
+  },
+  declinedPillText: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: ST.danger },
   inviteRow: {
     flexDirection: 'row',
     alignItems: 'center',

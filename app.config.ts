@@ -237,6 +237,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Pins Android ABIs to arm64-v8a on every prebuild (smaller/faster builds;
       // no need to pass -PreactNativeArchitectures by hand). See plugins/withAbiFilter.js.
       './plugins/withAbiFilter',
+      // Pins the Android NDK version on every prebuild — see plugins/withNdkVersion.js
+      // for why the generic expo-build-properties `android.ndkVersion` override doesn't
+      // take effect on this project's generated template.
+      './plugins/withNdkVersion',
       // Raises the Gradle JVM heap (dual-ABI + New Arch + Datadog builds need more than the
       // 2048m default). See plugins/withGradleMemory.js.
       './plugins/withGradleMemory',
@@ -248,6 +252,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // for the binary; the in-app SPLIT_SCREEN_DETECTED handler is the backstop. iOS equivalent
       // is UIRequiresFullScreen below. See plugins/withForceFullscreen.js.
       './plugins/withForceFullscreen',
+      // Opts out of Android predictive back (enableOnBackInvokedCallback=false). On Android 16+
+      // with targetSdk 36 it's on by default and bypasses onBackPressed → RN never sees back, so
+      // every back press closed the app. See plugins/withDisablePredictiveBack.js.
+      './plugins/withDisablePredictiveBack',
       // Adds exam-guard Android permissions, Device Admin receiver, and
       // copies device_admin.xml — survives every expo prebuild.
       // ⛔ TEMPORARILY DISABLED: the react-native-exam-guard package ships NO android/
@@ -285,6 +293,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // app's Images.xcassets and registers its fonts. iOS-only; Android is not ported.
       // See nativefeatures/README.md and plugins/withNativeFeatures.js.
       './plugins/withNativeFeatures',
+      // Jetifier: the feedback feature's star-rating widget (simpleratingbar) is a pre-AndroidX lib
+      // that drags in com.android.support:*; Jetifier rewrites it to androidx so it stops clashing
+      // with the app's AndroidX. Must be a plugin so it survives prebuild. See withEnableJetifier.js.
+      './plugins/withEnableJetifier',
       // Per-platform marketing version: Expo's top-level `version` is shared across iOS + Android,
       // so this overrides each platform independently on prebuild (iOS CFBundleShortVersionString /
       // Android build.gradle versionName) from native.ios.version / native.android.version.

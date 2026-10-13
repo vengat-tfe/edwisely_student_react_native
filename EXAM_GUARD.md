@@ -24,7 +24,7 @@ detect cheating attempts. It has **three parts**:
 
 | Capability                                                                      | Android                                                                                              | iOS                                                                                               |
 | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Block screenshots / recording                                                   | ✅ `FLAG_SECURE` (screen goes black in captures)                                                     | ✅ secure-window + screen-recording detection                                                     |
+| Block screenshots / recording                                                   | ✅ `FLAG_SECURE` (screen goes black in captures)                                                     | ✅ app content hosted in a secure text field's container → captures black (⚠️ undocumented)       |
 | Kiosk / app lock                                                                | ✅ **Lock-Task (screen pinning) via Device Admin** — the app pins to the screen                      | ⚠️ **Guided Access** — user-enabled (Settings + triple-click); the OS has no app-triggerable lock |
 | Grant the lockdown permission                                                   | ✅ **programmatic** — `requestExamAdmin()` fires the system "Activate device admin" dialog (one tap) | ❌ **not possible** — Guided Access is manual; app can only _instruct_ + _check_                  |
 | Check lockdown permission                                                       | ✅ `isDeviceAdminActive`                                                                             | ✅ `isGuidedAccessEnabled` (true once a Guided Access **session is active**)                      |
@@ -110,6 +110,13 @@ What this project already set up for it (`app.config.ts`):
 
 ## 4. Public API (import from `'react-native-exam-guard'`)
 
+> **Capture-block without an exam:** `setScreenCaptureBlocked(true/false)` engages only the
+> secure-window switch — for screens that mustn't be screenshotted but aren't exams (the
+> case-study chat uses it, focus-scoped). Don't wrap such screens in `<ExamSessionGuard>`: its
+> screen guard also swallows the Android hardware back button. Captures come out **black on both
+> platforms**: Android via `FLAG_SECURE`; iOS via the secure-container technique in the
+> "Local deviations" list below (read its "Don't repeat" note before changing it).
+
 ```ts
 import {
   runPreFlightCheck, // () => Promise<{ passed: boolean; failures: PreFlightFailure[] }>
@@ -117,7 +124,9 @@ import {
   ExamSessionGuard, // <ExamSessionGuard examId candidateId config?>{children}</…>
   useExamSession, // () => { violations: Violation[]; … }  (inside the guard)
   ViolationBanner, // optional live-alert UI component
+  onGuidedAccessChange, // iOS: subscribe to Guided Access SESSION start/end (instant, no polling)
   violationBus, // advanced: subscribe to violations directly
+  setScreenCaptureBlocked, // (blocked) => void — capture-block ONLY (no kiosk / back-lock / monitors)
 } from 'react-native-exam-guard';
 
 import type {
@@ -336,8 +345,59 @@ manual bit is `NSFaceIDUsageDescription` in `app.config.ts`.
   (`isDevBuild`); every real check (secure lock, Device Admin, AI apps…) still runs. So a dev build
   will legitimately prompt for Device Admin.
 - **iOS lockdown is user-driven** (Guided Access) — never assume it's programmatic.
+- **iOS can't see the Guided Access TOGGLE.** `isGuidedAccessEnabled` / `isGuidedAccessActive` /
+  `onGuidedAccessChange` all report whether a **session is running**, not whether
+  _Settings → Accessibility → Guided Access_ is switched on; "on but not started" is
+  indistinguishable from "off". There is no API, notification or entitlement for that toggle
+  (`UIAccessibilityRequestGuidedAccessSession` is MDM/supervised-only), and the private
+  `App-Prefs:` deep links are an App Store rejection risk. So never show the student a
+  "Guided Access is ON/OFF in Settings" status — say "not started" and let them start it.
 - **Store review:** Device Admin + `PACKAGE_USAGE_STATS` (Android) and monitoring APIs (iOS) are
   _sensitive_ — need a privacy policy + disclosure. Do **not** add `QUERY_ALL_PACKAGES` without Play's
   declaration. Guided Access via instructions is Apple-acceptable.
 - Keep this library in sync with its **reference copy** (`SafeExamGuard/TestingSafeExamCAV/library/…`)
   and, long-term, the canonical repo — so the vendored copies don't diverge.
+
+### ⚠️ Local deviations to PRESERVE on the next upstream sync
+
+A wholesale folder copy silently reverts these. Additions are easy to spot in a merge; the
+**suppression list is a deletion of behaviour**, so nothing fails to tell you it came back.
+
+- **`setScreenCaptureBlocked`** (`src/utils/screenCapture.ts`, exported from `src/index.ts`, typed in
+  `dist/index.d.ts`) — capture-block with no kiosk / back-lock / monitors (case-study chat, CS-25).
+- **iOS `enableSecureWindow` rewrite** (`ios/ExamGuardNative.mm`, 2026-10) — upstream only added an
+  unattached secure `UITextField`, which let screenshots through. Ours takes the secure field's
+  private content container (`_UITextLayoutCanvasView` on iOS 15+; still present in iOS 27 —
+  checked in the iOS 27 runtime's UIKit), installs it as a real SUBVIEW of the app window's
+  `rootViewController.view`, and moves the root's content views inside it (re-checked on every
+  enable, since RN can re-attach its surface view). `secureTextEntry` on/off then switches
+  protection → screenshots/recordings black, like Android. Process-wide statics; the app
+  delegate's window (never a dev overlay window). Bails out harmlessly if the container class isn't
+  found. Native → `prebuild --clean` + rebuild; verify on each major iOS on a real device.
+
+**Don't repeat (tried 2026-10-06, reverted):** making iOS screenshots black by moving the **key
+window's layer** inside a secure `UITextField`'s canvas (the ScreenProtectorKit technique) DOES
+blank screenshots — but UIKit derives `subviews` from the layer tree, so with the field added as a
+subview of that same window the hierarchy becomes a CYCLE (window → field → canvas → window …).
+Anything that walks the views recurses forever: `react-native-keyboard-controller`'s
+`UIView.findFirstResponder()` stack-overflowed (`EXC_BAD_ACCESS code=2`) the moment the keyboard
+opened. Any future attempt must protect a CONTENT view (e.g. re-parent the RN root view into the
+secure canvas view as a real subview) — never the window's own layer — and be device-tested with
+the keyboard, modals and navigation before shipping.
+
+- Our student-app additions: `KioskGuard` re-assert / `disableKiosk` / `onLockdownLost*` /
+  `isExamEnding`, `requestExamAdmin`, `KIOSK_DISABLED` (preserved through the July 2026 sync).
+- **`SUPPRESSED_VIOLATIONS` in `src/utils/ViolationEventBus.ts`** — violations still DETECTED by
+  their guard but deliberately not dispatched: no `violationLog` entry, no listener call, so they
+  reach no screen, no banner, no proctoring log and no report total. Suppressed at the bus
+  because that's the one chokepoint all four exam flows read from (objective/adaptive/subjective
+  via `config.onViolation`, coding via the `violations` array), and because it keeps that array
+  clean — the coding screen only reacts to its LAST element, so a detection repeating every few
+  seconds can mask a real violation arriving in the same batch.
+  Currently suppressed: **`HOTSPOT_SHARING_DETECTED`** (weak circumstantial evidence, gates
+  nothing, and the 3s poll re-raises it for as long as hotspot is on — one student who left it
+  enabled would otherwise generate a MEDIUM warning every few seconds for the whole exam).
+  To re-enable a detection, remove its entry — the detection code itself was never touched.
+  Remember: editing the library `src/` means rebuilding `dist/index.js` (`npm run build` inside
+  the library). This change needs no `.d.ts` edit and no native rebuild, since nothing new is
+  exported and no native code changed.

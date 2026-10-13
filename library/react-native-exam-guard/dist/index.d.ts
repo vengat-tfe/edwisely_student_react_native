@@ -108,6 +108,13 @@ export interface ExamGuardConfig {
   /** true ⇒ engage everything EXCEPT the kiosk lock (no screen-pinning, no re-pin, no
    *  lockdown-lost prompts). For open-book / relaxed tests. Screenshot-blocking still applies. */
   disableKiosk?: boolean;
+  /** true ⇒ start NONE of the detection monitors — AI-app/background (AppMonitor), network,
+   *  dev-tools, accessibility, voice-assistant, call/DND, system-state (Bluetooth / split-screen /
+   *  external display), process, integrity, clipboard. Use for a non-proctored (open-book /
+   *  relaxed) test: nothing is flagged and none of those native sensors/permissions are engaged
+   *  (no iOS Bluetooth prompt, no DND / phone-state demand). Screenshot-block and the kiosk lock
+   *  are independent — they still follow their own rules (kiosk via `disableKiosk`). */
+  disableMonitoring?: boolean;
   /** Every telephony state (Android, needs READ_PHONE_STATE). RINGING/OFFHOOK = call present;
    *  IDLE = ended. Blur the exam while active, clear on IDLE. Alongside PHONE_CALL_DETECTED. */
   onCallStateChange?: (state: 'RINGING' | 'OFFHOOK' | 'IDLE') => void;
@@ -202,6 +209,14 @@ export function isDndAccessGranted(): Promise<boolean>;
  *  "how to exit Guided Access" reminder only when the student actually turned it on. */
 export function isGuidedAccessActive(): Promise<boolean>;
 
+/**
+ * Subscribe to Guided Access SESSION start/end (iOS), via iOS's own status-change notification —
+ * fires instantly, and once on subscribe with the current state. Reports a RUNNING SESSION, never
+ * the Settings toggle (iOS exposes no API for that). Android → no-op.
+ * @returns unsubscribe
+ */
+export function onGuidedAccessChange(listener: (active: boolean) => void): () => void;
+
 // ── Exam admin grant ──────────────────────────────────────────────────────
 
 /**
@@ -210,6 +225,14 @@ export function isGuidedAccessActive(): Promise<boolean>;
  * runPreFlightCheck() afterwards to confirm it passed.
  */
 export function requestExamAdmin(): void;
+
+/**
+ * Block screen capture on its own — no kiosk, no back-button lock, no monitoring (unlike
+ * `<ExamSessionGuard>`). `true` when the screen appears, `false` when it goes away.
+ * Captures come out black on both platforms. ⚠️ PLATFORM: Android — FLAG_SECURE (official).
+ * iOS — undocumented secure-text-field container technique; verify on each major iOS, on a device.
+ */
+export function setScreenCaptureBlocked(blocked: boolean): void;
 
 // ── Violation event bus ───────────────────────────────────────────────────
 

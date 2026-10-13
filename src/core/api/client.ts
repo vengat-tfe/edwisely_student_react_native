@@ -32,6 +32,11 @@ declare module 'axios' {
   export interface AxiosRequestConfig {
     /** true = a persistent 401 fails this request only; it never logs the user out. */
     skipAuthLogout?: boolean;
+    /** true = BACKGROUND telemetry: never show the shared "No internet connection" alert when
+     *  this call is blocked/fails offline (it still throws offlineError, so callers can queue
+     *  it). For fire-and-forget logging the student never asked for — e.g. curiosity's
+     *  recordCuriosityProctorAction — where an alert would interrupt a live attempt. */
+    silentOffline?: boolean;
   }
 }
 

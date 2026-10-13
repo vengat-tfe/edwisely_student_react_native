@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="api_base_url_python">https://dbchangesstudent.edwisely.com/</string>
+    <string name="app_name_override">Edwisely</string>
+    <string name="strAlertTitle">Alert!</string>
+    <string name="strAlert_OK">OK</string>
+    <string name="strCancel">Cancel</string>
+    <string name="strSubmit">Submit</string>
+    <string name="err_msg">Sorry! Please report this to Development Team!</string>
+    <string name="failure">Failure</string>
+    <string name="kFeedbackAnswerALlQuestions">Please answer all questions</string>
+    <string name="kFeedbackSubmittedSuccesfully">Successfully Submitted</string>
+    <string name="kHomeFeedbackBack">Giving Feedback will help us serve you better, do you still want to leave?</string>
+    <string name="message">message</string>
+    <string name="signature_expired">Signature expired. Please log in again.</string>
+    <string name="something_went_wrong">Something went wrong!</string>
+    <string name="status">status</string>
+    <string name="strErrorMessage">Oops! There is some problem in processing your request. \nPlease try again.</string>
+</resources>

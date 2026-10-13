@@ -509,9 +509,9 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
                     <View key={f.code} style={styles.preflightItem}>
                       <View style={styles.preflightDot} />
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.preflightMsg}>Guided Access is not turned on</Text>
+                        <Text style={styles.preflightMsg}>Guided Access is not started</Text>
                         <View style={styles.preflightGuided}>
-                          <GuidedAccessSetupPanel />
+                          <GuidedAccessSetupPanel onStarted={() => recheckRef.current()} />
                         </View>
                       </View>
                     </View>

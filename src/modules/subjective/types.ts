@@ -25,11 +25,17 @@ export interface Question {
    *  re-sent on each per-question save as the submit's `existing_s3_urls` (the backend keeps
    *  them and appends new uploads), so a resumed upload can be removed or replaced. */
   savedFileUrls?: string[];
+  /** Instructions of the part this question belongs to (same text as its ExamSection). */
+  partInstructions?: string;
 }
 
 export interface ExamSection {
   n: string;
   range: string;
+  /** Part-level instructions shown to the student (instructions screen + each question of the
+   *  part). From getSubjectiveTest.sections[].instructions only — '' when the API sends none,
+   *  and the UI then shows nothing for that part. */
+  instructions: string;
 }
 
 export type Severity = 'danger' | 'warn' | 'info';
@@ -84,6 +90,10 @@ export interface Exam {
   monitored: boolean;
   /** True when the student has prior progress and is resuming a started attempt. */
   resume: boolean;
+  /** one_go resume: the combined answer sheet already on the server (null when none). Shown in
+   *  the upload box so a resumed student sees it instead of an empty box, and lets them submit
+   *  without re-uploading. */
+  savedAnswerSheet: { url: string; name: string; submittedAt: string } | null;
   /** Seconds left on the whole-test timer (== full duration on a fresh start). */
   remainingSec: number;
   /** proctoring_events catalog mapped event_code → id (from getSubjectiveTest). Used to
@@ -227,6 +237,11 @@ export interface ApiSubjectiveTest {
   max_files_allowed?: number;
   one_go_formats?: string[];
   one_go_max_size_mb?: number;
+  /** one_go: the combined answer sheet already uploaded for this attempt (all three null for
+   *  per_question, and for one_go when nothing is uploaded yet). Lets a resume show the file. */
+  answer_sheet_url?: string | null;
+  answer_sheet_name?: string | null;
+  answer_sheet_submitted_at?: string | null;
   proctoring_config?: ApiProctoringConfig;
   /** Canonical proctoring event catalog — resolve proctor_event_id by event_code. */
   proctoring_events?: ApiProctoringEvent[];
