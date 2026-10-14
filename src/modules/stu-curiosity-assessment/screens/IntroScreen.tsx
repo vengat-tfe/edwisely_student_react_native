@@ -30,11 +30,13 @@ import {
   Touchable,
 } from '@core/components';
 import { env } from '@core/config/env';
+import { selectAuthProfile } from '@modules/auth';
+import { useAppSelector } from '@store/hooks';
 import { logger, preflightText, showToast } from '@core/utils';
 
 import { Eyebrow, HeroBackground, cardStyle } from '../components';
 import { useCuriosityAttemptPreview } from '../hooks/useStuCuriosityAssessment';
-import { curiosityProctoringOf } from '../services/stuCuriosityAssessmentApi';
+import { attemptTokenStore, curiosityProctoringOf } from '../services/stuCuriosityAssessmentApi';
 import { Icon, type IconProps } from '../Icons';
 import { FONTS, PRIMARY, ST, T } from '../theme';
 import type { StuCuriosityAssessmentStackParamList } from '../types';
@@ -101,6 +103,16 @@ export const IntroScreen = (): JSX.Element => {
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
   const { data, isLoading, isError, error } = useCuriosityAttemptPreview(params.assessmentId);
+  // "Resume" once the attempt has been opened — even before any question is asked. The
+  // server's `attempted` flag (passed by the card that opened this screen) only turns true
+  // after the first question, and not every entry point passes it; but entering the attempt
+  // stores its lease token on this device, so that token's presence means "already started".
+  const userId = useAppSelector(selectAuthProfile)?.user_id;
+  const resume = useMemo(() => {
+    if (params.attempted) return true;
+    const id = Number(params.assessmentId);
+    return userId != null && Number.isFinite(id) && !!attemptTokenStore.get(Number(userId), id);
+  }, [params.attempted, params.assessmentId, userId]);
   // Proctoring switches + event catalog now ride on the preview payload (PROCTORING_MOBILE
   // §2). They drive BOTH the copy below and the device gate: an assessment with proctoring
   // off must not be gated on Device Admin, exactly like an objective open-book test.
@@ -391,7 +403,7 @@ export const IntroScreen = (): JSX.Element => {
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Touchable
-          accessibilityLabel={params.attempted ? 'Resume assessment' : 'Start assessment'}
+          accessibilityLabel={resume ? 'Resume assessment' : 'Start assessment'}
           disabled={!agreed || preflightChecking}
           onPress={start}
           style={[styles.startBtn, (!agreed || preflightChecking) && styles.startBtnDisabled]}
@@ -400,7 +412,7 @@ export const IntroScreen = (): JSX.Element => {
           <Text style={styles.startBtnText}>
             {preflightChecking
               ? 'Checking device…'
-              : params.attempted
+              : resume
                 ? 'Resume assessment'
                 : 'Start assessment'}
           </Text>
