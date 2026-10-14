@@ -80,10 +80,24 @@ const stamp = (d: Date): string =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
   `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 
+/**
+ * Per-question timing.
+ *
+ * ⚠️ The server SUMS `total_timetaken` across every call, so each payload must carry the time
+ * NOT YET REPORTED — a DELTA, never a running total. Sending the cumulative figure (what this
+ * did before) meant a question visited 3 times was reported as 10 → 30 → 60 → 60 and stored as
+ * 160s for 60s of real reading; the more a student revisited, the worse it got. Matches the web
+ * client, which posts one interval per question-leave.
+ */
 interface Timing {
   startedAt: Map<number, string>; // question_id → first-seen timestamp
-  accum: Map<number, number>; // question_id → accumulated seconds (closed intervals)
-  intervals: Map<number, [string, string, number][]>; // closed [start,end,secs]
+  /** Closed intervals NOT yet accepted by the server, per question. Cleared only when a save
+   *  SUCCEEDS — so an offline/failed save keeps its time and folds it into the next report
+   *  instead of losing it, and a successful one can never be counted twice. */
+  pending: Map<number, [string, string, number][]>;
+  /** How many of a question's pending intervals the last built payload included, so a success
+   *  clears exactly those and not any that accumulated while the request was in flight. */
+  inFlight: Map<number, number>;
   activeId: number | null;
   enterAt: Date | null;
 }
@@ -109,13 +123,13 @@ export const useObjectiveExam = (testId: number) => {
 
   const t = useRef<Timing>({
     startedAt: new Map(),
-    accum: new Map(),
-    intervals: new Map(),
+    pending: new Map(),
+    inFlight: new Map(),
     activeId: null,
     enterAt: null,
   }).current;
 
-  // Close the currently-open interval into the accumulator.
+  // Close the currently-open interval into this question's PENDING (unreported) list.
   //
   // A ZERO-length interval is discarded, not banked as 1s. `buildAnswer` reopens the stopwatch
   // after saving ("so time keeps counting" — correct when the student STAYS, e.g. Clear response),
@@ -130,10 +144,9 @@ export const useObjectiveExam = (testId: number) => {
     t.enterAt = null; // stopwatch closed either way — never leave it open on an early return
     const secs = Math.round((now.getTime() - enteredAt.getTime()) / 1000);
     if (secs <= 0) return; // nothing really elapsed — don't invent a second
-    const list = t.intervals.get(t.activeId) ?? [];
+    const list = t.pending.get(t.activeId) ?? [];
     list.push([stamp(enteredAt), stamp(now), secs]);
-    t.intervals.set(t.activeId, list);
-    t.accum.set(t.activeId, (t.accum.get(t.activeId) ?? 0) + secs);
+    t.pending.set(t.activeId, list);
   }, [t]);
 
   // Make a question active (starts its interval). Call when the question is shown.
@@ -184,13 +197,25 @@ export const useObjectiveExam = (testId: number) => {
     ): ObjAnswerPayload => {
       flush(); // close current interval so timetaken/total are up to date
       const optionId = index != null ? q.options[index]?.id : undefined;
+      // Time NOT YET REPORTED for this question — the server SUMS what we send (see Timing).
+      // Shape matches the web client exactly: ONE flat triple [start, end, secs], as a real
+      // array (we used to send a JSON *string* of nested arrays, which is why `timetaken` came
+      // back null in DynamoDB). Normally there's exactly one unsent interval — the visit just
+      // ended; several only pile up when a save was skipped offline or failed, and they're
+      // merged into one span whose `secs` is still exact.
+      const unsent = t.pending.get(q.id) ?? [];
+      const secs = unsent.reduce((n, iv) => n + iv[2], 0);
+      const span: ObjAnswerPayload['timetaken'] = unsent.length
+        ? [unsent[0]![0], unsent[unsent.length - 1]![1], secs]
+        : [];
+      t.inFlight.set(q.id, unsent.length); // cleared from `pending` only once the save succeeds
       const payload: ObjAnswerPayload = {
         question_id: q.id,
         question_option_id: optionId != null ? [optionId] : [],
         field_type: q.fieldType,
         option_order: 0, // MCQ (ordering questions would send 1)
-        total_timetaken: t.accum.get(q.id) ?? 0,
-        timetaken: JSON.stringify(t.intervals.get(q.id) ?? []),
+        total_timetaken: secs,
+        timetaken: span,
         action_type: actionType,
         internet_speed: 0,
         screenshot: 0,
@@ -205,14 +230,37 @@ export const useObjectiveExam = (testId: number) => {
     [t, flush],
   );
 
-  // Background per-answer save: fire-and-forget, no popup. Skipped while offline (the
-  // answer stays in the screen's local state and is re-sent in the final submission).
+  /** Mark the intervals that a payload carried as accepted by the server — the ONLY place
+   *  `pending` is cleared. Splices exactly the count that was sent, so any interval that closed
+   *  while the request was in flight survives and goes out with the next report. */
+  const markReported = useCallback(
+    (questionId: number): void => {
+      const n = t.inFlight.get(questionId) ?? 0;
+      t.inFlight.delete(questionId);
+      if (n <= 0) return;
+      const list = t.pending.get(questionId);
+      if (!list) return;
+      list.splice(0, n);
+      if (list.length === 0) t.pending.delete(questionId);
+    },
+    [t],
+  );
+
+  // Background per-answer save: fire-and-forget, no popup. Skipped while offline (the answer
+  // stays in the screen's local state and is re-sent in the final submission).
+  //
+  // Time is cleared ONLY on success: offline or a failed POST leaves this question's intervals
+  // pending, so they're folded into the next report instead of being lost. Since the server SUMS
+  // what it receives, never clearing optimistically is what keeps a retry from double-counting.
   const saveAnswer = useCallback(
     (payload: ObjAnswerPayload): void => {
       if (!isOnline()) return;
-      void objectiveApi.saveAnswer(testId, payload).catch(() => {});
+      void objectiveApi
+        .saveAnswer(testId, payload)
+        .then(() => markReported(payload.question_id))
+        .catch(() => {});
     },
-    [testId],
+    [testId, markReported],
   );
 
   // Final submission — the screen awaits this and shows its own loader/alert, so the
