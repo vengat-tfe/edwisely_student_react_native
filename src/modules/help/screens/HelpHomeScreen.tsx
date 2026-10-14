@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Touchable } from '@core/components';
 import { useFeature } from '@core/hooks';
 import { showToast } from '@core/utils';
+import { GrievanceHelpEntry } from '@modules/grievances';
 
 import { ChatDialog } from '../components/ChatDialog';
 import { PageHeader, SecHead } from '../components';
@@ -132,6 +133,9 @@ export const HelpHomeScreen = (): JSX.Element => {
             </View>
           ))}
         </View>
+
+        {/* College grievances — own module; renders only where the college has it on */}
+        <GrievanceHelpEntry />
 
         {/* Search */}
         <View style={[styles.search, { borderColor: q ? PRIMARY : T.line }]}>
