@@ -522,8 +522,8 @@ export const ChallengesHubSkeleton = (): JSX.Element => {
       <View>
         <Skeleton width={140} height={14} color={base} style={{ marginBottom: 10 }} />
         <View style={{ gap: 9, marginBottom: 11 }}>
+          {/* search box only — the filter chips are gone (the page tab filters now) */}
           <Skeleton width="100%" height={38} radius={10} color={base} />
-          <Skeleton width={210} height={34} radius={9} color={base} />
         </View>
         <View style={{ gap: 9 }}>
           {Array.from({ length: 4 }).map((_, i) => (

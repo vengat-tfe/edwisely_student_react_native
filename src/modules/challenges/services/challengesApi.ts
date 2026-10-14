@@ -1,16 +1,43 @@
 // Challenges endpoints. These live on the DEFAULT host (studenthackathon.edwisely
-// .com/challenges) — same backend as auth — so we use the shared `api` directly
-// (the collection's localhost:5003 is only the local Flask dev URL). The axios
-// client injects the Bearer token and throws on in-body error status, so each call
-// just unwraps `data`. DTO→view-model mapping happens here so screens stay thin.
+// .com/challenges on staging, studentapp.edwisely.com on prod) — same backend as
+// auth — so we use the shared `api` directly. The axios client injects the Bearer
+// token and throws on in-body error status, so each call just unwraps `data`.
+// DTO→view-model mapping happens here so screens stay thin.
 //
-// Source of truth = the SAVED Postman response bodies, not the prose schemas.
-import { api } from '@core/api';
+// Source: CHALLENGES_MOBILE_HANDOFF.md (2026-10-13). ⚠️ The companion Postman
+// collection ships NO saved response bodies this time, so the mappers below are
+// written defensively (see the note at the top of types.ts).
+//
+// TWO response conventions (handoff §1):
+//   • everything except judge0/* → HTTP 200 always, real status as an INT in the
+//     body. `bodyErrorStatus` in the client turns that into a thrown ApiError.
+//   • judge0/*                   → REAL HTTP codes, body `status` is a STRING. The
+//     202 passes through as success (a string never trips the in-body check); a
+//     404/409/422/429/5xx throws from the HTTP layer. Use `judge0Message` to get
+//     the server's own copy out of it.
+import { ApiError, api } from '@core/api';
+import { logger } from '@core/utils';
 
 import type {
+  AllowedLanguageDTO,
   ChallengeEnvelope,
+  ChallengeType,
+  CodingCardVM,
+  CodingDetailDTO,
+  CodingDetailVM,
+  CodingExampleDTO,
+  CodingLangVM,
+  CodingSubmissionDTO,
+  CodingSubmissionVM,
+  CodingTestResultVM,
+  HeatCellVM,
   HomeDataDTO,
   HomeVM,
+  Judge0ResultDTO,
+  Judge0ResultVM,
+  Judge0SubmissionType,
+  Judge0SubmitBody,
+  Judge0TicketDTO,
   LeaderPageVM,
   LeaderRowDTO,
   LeaderRowVM,
@@ -24,7 +51,10 @@ import type {
   QodDetailDTO,
   QodDetailVM,
   QodOptionDTO,
+  QodSubmitDTO,
+  QodSubmitVM,
 } from '../types';
+import type { CodeMirrorLanguage } from '@core/components';
 
 // Same fixed-boundary multipart trick auth uses — the backend reads raw form
 // fields; plain values here never contain the boundary.
@@ -35,7 +65,26 @@ const form = (fields: Record<string, string>): string =>
     .map(([k, v]) => `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`)
     .join('')}--${BOUNDARY}--\r\n`;
 
+/** The past-questions filter that belongs to each tab (handoff §2). The old
+ *  All/Aptitude/Coding chips are gone — the TAB does the filtering now. */
+export const FILTER_FOR: Record<ChallengeType, 'aptitude' | 'coding'> = {
+  qod: 'aptitude',
+  coding: 'coding',
+};
+
 // ── small mapping helpers ───────────────────────────────────────────────────
+/**
+ * A backend 0/1 flag, read tolerantly.
+ *
+ * The docs say these are ints, but we had no saved response bodies to check against,
+ * and a `=== 1` test silently reads `"1"` or `true` as FALSE. For `coding_enabled`
+ * that failure mode is invisible and total: no tab, so no coding card anywhere on the
+ * page, indistinguishable from a college that genuinely isn't enabled. Explicitly
+ * false-y strings still map to false, so this can't turn an off flag on.
+ */
+const flag = (v: unknown): boolean =>
+  v === 1 || v === true || v === '1' || v === 'true' || v === 'True' || v === 'yes';
+
 const isUrl = (s: string | null | undefined): boolean => !!s && /^https?:\/\//i.test(s.trim());
 
 const difficultyOf = (level: number): string =>
@@ -66,9 +115,9 @@ const safeMap = <T>(label: string, fn: () => T): T => {
 
 /**
  * Resolve an option reference to a 0-based array index.
- * The API is now 1-BASED everywhere: `selected_answer`/`answer`/`correct_answer`
- * are the option NUMBER (1 = first option … N = last), and submit sends the same
- * 1-based number. null / 0 / out-of-range (e.g. -1 = "not answered") → null.
+ * The API is 1-BASED everywhere: `selected_answer`/`answer`/`correct_answer` are the
+ * option NUMBER (1 = first option … N = last), and submit sends the same 1-based
+ * number. null / 0 / out-of-range (e.g. -1 = "not answered") → null.
  */
 const toIndex = (v: number | string | null | undefined, options: QodOptionDTO[]): number | null => {
   if (v == null) return null;
@@ -86,16 +135,41 @@ const lbRow = (r: LeaderRowDTO): LeaderRowVM => ({
   self: r?.is_current_user === 1,
 });
 
+/** Whole days from now until `iso`, or null when it isn't a usable date. Ceil, so
+ *  "ends later today" reads as 1 day left rather than 0. */
+const daysUntil = (iso: string | null | undefined): number | null => {
+  if (!iso) return null;
+  const end = Date.parse(iso.replace(' ', 'T'));
+  if (!Number.isFinite(end)) return null;
+  return Math.max(0, Math.ceil((end - Date.now()) / 86_400_000));
+};
+
 // ── DTO → view-model mappers ────────────────────────────────────────────────
 // NOTE: mappers MUST be null-safe. They run inside the query's promise chain, so
 // any thrown TypeError escapes as a RAW error (not an ApiError) and surfaces as a
-// confusing "unknown" error. The home payload's `qod`/`stats` can legitimately be
-// null (e.g. once the daily QOD is answered there's no question left), so guard all.
-const mapHome = (d: HomeDataDTO): HomeVM => {
+// confusing "unknown" error. `qod`/`coding_challenge`/`stats` can all legitimately
+// be null (no question today, nothing assigned, the other tab), so guard all.
+const mapHome = (d: HomeDataDTO, requested: ChallengeType): HomeVM => {
   const lb = d?.leaderboard;
   const qod = d?.qod;
   const stats = d?.stats;
   const coding = d?.coding_challenge;
+  // Render from what the server SERVED, not what we asked for: `coding` falls back to
+  // `qod` SILENTLY for a college without the coding flow (handoff §5.1). Falling back
+  // to `requested` (not a hard 'qod') keeps the coding tab working against a backend
+  // that hasn't shipped the `challenge_type` echo yet.
+  const servedType: ChallengeType = d?.challenge_type ?? requested;
+
+  // Dev-only one-liner. The coding tab is gated entirely on `coding_enabled`, and when
+  // it doesn't appear there is otherwise NO way to tell "college not enabled" from
+  // "field missing / wrong type / wrong environment" from the client. Read it off Metro
+  // or `adb logcat`, grep "[challenges:home]".
+  logger.info(
+    `[challenges:home] requested=${requested} served=${servedType} ` +
+      `coding_enabled=${JSON.stringify(d?.coding_enabled)} (${typeof d?.coding_enabled}) ` +
+      `coding_challenge=${coding ? `id ${coding.id}` : 'null'} ` +
+      `qod=${qod ? `id ${qod.id}` : 'null'} stats.streak=${JSON.stringify(stats?.streak)}`,
+  );
 
   const preview = (lb?.leaderboard ?? []).map(lbRow);
   const hasSelf = preview.some((r) => r.self);
@@ -109,48 +183,74 @@ const mapHome = (d: HomeDataDTO): HomeVM => {
           rank: yourRank,
           name: 'You',
           av: 'YOU',
-          xp: lb?.your_xp ?? 0, // from your_xp when present, else 0
-          streak: lb?.your_streak ?? 0, // from your_streak when present, else 0
+          xp: lb?.your_xp ?? 0,
+          streak: lb?.your_streak ?? 0,
           self: true,
           placeholder: lb?.your_xp == null && lb?.your_streak == null,
         };
 
+  const days = d?.heatmap?.days ?? [];
+  const heat: HeatCellVM[] = days.map((x) => ({
+    // Binary now — the Less/More intensity scale is gone (handoff §5.6).
+    on: (x?.total_activity ?? 0) > 0 || flag(x?.is_active),
+    future: flag(x?.is_future),
+  }));
+
+  // Per-tab streak: `stats.streak` is the field to use. The apt_/challenge_ pair is
+  // the pre-release fallback (only one side is filled per tab).
+  const streak =
+    stats?.streak ?? (servedType === 'coding' ? stats?.challenge_streak : stats?.apt_streak) ?? 0;
+  const bestStreak =
+    stats?.best_streak ??
+    (servedType === 'coding' ? stats?.challenge_best_streak : stats?.apt_best_streak) ??
+    0;
+
   return {
-    // null ⇒ the hub hides the QOD card (no question today).
+    servedType,
+    codingEnabled: flag(d?.coding_enabled),
+    // null ⇒ the hub hides the QOD card (no question today, or we're on the coding tab).
     qod: qod
       ? {
           id: qod.id ?? 0,
           topic: qod.topic ?? '',
           xp: qod.xp ?? 0,
-          // QOD card streak = the qod object's own `streak` (the daily QOD streak that
-          // increments on answering), NOT stats.apt_streak (an aptitude-wide streak).
-          streak: qod.streak ?? 0,
-          bestStreak: stats?.best_streak ?? 0, // ⚠️ no QOD-specific best-streak field; reuse overall best
-          isAnswered: qod.is_answered === 1,
+          // Handoff §5.1: use the per-tab `stats.streak`; the qod object's own
+          // `streak` is the fallback for a backend that hasn't shipped it yet.
+          streak: stats?.streak ?? qod.streak ?? 0,
+          isAnswered: flag(qod.is_answered),
         }
       : null,
-    // null ⇒ the hub hides the coding card.
+    // null ⇒ the hub hides the coding card (nothing assigned, or private to another college).
     coding: coding
-      ? {
+      ? ({
+          id: coding.id ?? 0,
+          title: coding.title || coding.topic || 'This week’s problem',
           // `||` (not `??`) so an empty-string topic falls back to the title.
-          topic: coding.topic || coding.title || '',
-          xp: coding.xp ?? coding.points ?? 0,
-          streak: coding.current_streak ?? 0,
-        }
+          topic: coding.topic || coding.category_name || coding.title || '',
+          xp: coding.xp ?? coding.points ?? 20,
+          streak: coding.current_streak ?? streak,
+          isAttempted: flag(coding.is_attempted),
+          daysLeft: daysUntil(coding.end_time),
+        } satisfies CodingCardVM)
       : null,
     stats: {
-      aptStreak: stats?.apt_streak ?? 0,
-      solvedTotal: stats?.total_solved ?? 0,
+      streak,
+      attempted: stats?.total_solved ?? 0,
       accuracy: Math.round(stats?.accuracy ?? 0),
       xpFromDaily: stats?.xp_from_daily ?? 0,
       rank: stats?.class_rank ?? 0,
-      bestStreak: stats?.best_streak ?? 0,
+      bestStreak,
     },
-    heatmap: (d?.heatmap?.days ?? []).map((x) => Math.min(2, x?.total_activity ?? 0)),
-    // Row labels = the first week's day_labels (the 4-week window can start on ANY weekday, so a
-    // hard-coded M–S strip mislabels the rows). Show the API's label as-is (e.g. "Fr") for each row.
-    heatDayLabels: (d?.heatmap?.days ?? []).slice(0, 7).map((x) => (x?.day_label ?? '').trim()),
+    heat,
+    // Row labels = the first week's day_labels. The window is now four WHOLE Mon→Sun
+    // weeks, so these are stable — but still read them from the payload rather than
+    // hard-coding M–S, in case the window definition moves again.
+    heatDayLabels: days.slice(0, 7).map((x) => (x?.day_label ?? '').trim()),
     heatActiveDays: d?.heatmap?.active_days ?? 0,
+    // Denominator for the "active days" counter: non-future days only.
+    heatDaysSoFar:
+      d?.heatmap?.days_so_far ??
+      (heat.some((c) => c.future) ? heat.filter((c) => !c.future).length : heat.length),
     heatBestRun: d?.heatmap?.best_run ?? 0,
     topics: (d?.accuracy_by_topic ?? []).map((t) => ({
       name: t?.topic ?? '',
@@ -198,31 +298,263 @@ const mapQodDetail = (d: QodDetailDTO): QodDetailVM => {
   };
 };
 
+/** The submit response carries the reveal (answer + solution) AND the outcome, so the
+ *  solve screen no longer needs a second round trip to grade the attempt. */
+const mapQodSubmit = (d: QodSubmitDTO): QodSubmitVM => {
+  const options = d?.options ?? [];
+  const selectedIndex = toIndex(d?.selected_answer ?? null, options);
+  const correctIndex = toIndex(d?.answer ?? null, options);
+  return {
+    // Three INDEPENDENT signals from the same response, because this one boolean is
+    // what decides whether the student sees "Correct!" or "Not quite": the explicit
+    // flag, the XP actually awarded (20 only on a correct answer), and the revealed
+    // answer matching their pick. A missing `correctly_answered` would otherwise
+    // silently grade every answer wrong.
+    correctlyAnswered:
+      d?.correctly_answered === 1 ||
+      (d?.xp_earned ?? 0) > 0 ||
+      (correctIndex != null && correctIndex === selectedIndex),
+    selectedIndex,
+    correctIndex,
+    solution: d?.solution ? d.solution : null,
+    xpEarned: d?.xp_earned ?? 0,
+    dayStreak: d?.day_streak ?? 0,
+    // Already an ordinal string from the backend ("3rd"), or "-" when unranked.
+    rankLabel: (d?.leaderboard_rank ?? '-').trim() || '-',
+  };
+};
+
 const mapPast = (p: PastQuestionDTO): PastQuestionVM => {
   const opts = Array.isArray(p?.options) ? p.options : [];
   const sol = p?.solution ?? '';
+  const coding = p?.type === 'coding';
   return {
-    id: String(p?.id ?? ''),
+    id: `${coding ? 'c' : 'q'}${String(p?.id ?? '')}-${p?.date ?? ''}`,
     date: p?.date ?? '',
-    kind: p?.type === 'coding' ? 'coding' : 'aptitude',
+    kind: coding ? 'coding' : 'aptitude',
     topic: p?.topic ?? '',
     question: { value: p?.name ?? '', image: p?.question_image || undefined },
     options: opts.length > 0 ? opts.map(toMath) : null,
     yourAns: toIndex(p?.selected_answer ?? null, opts),
     correct: toIndex(p?.correct_answer ?? null, opts),
     isCorrect: p?.is_correct === 1,
-    solved: p?.type === 'coding' ? p?.is_correct === 1 : undefined,
     solutionUrl: isUrl(sol) ? sol.trim() : null,
     solutionText: !isUrl(sol) && sol ? sol : null,
+    // Coding entries carry the graded submission instead of options/solution.
+    score: coding && typeof p?.score === 'number' ? Math.round(p.score) : null,
+    submissionStatus: coding ? p?.submission_status || null : null,
+    submittedCode: coding ? p?.submitted_code || null : null,
+    language: coding ? p?.language || null : null,
   };
 };
 
+// ── coding detail ───────────────────────────────────────────────────────────
+/** Judge0 compiler id → CodeMirror grammar. The detail endpoint only ever offers
+ *  these four (handoff §5.5); anything else highlights as plain text-ish C. */
+const CM_BY_COMPILER: Record<number, CodeMirrorLanguage> = {
+  10: 'java',
+  11: 'c',
+  44: 'cpp',
+  116: 'python',
+};
+
+/**
+ * Keep ONLY the compilers judge0 can actually run. §5.5 says the endpoint already
+ * filters to these, but the web reference client re-filters on its own (its language
+ * map holds exactly these ids) rather than trusting that — and an id judge0 can't run
+ * is the kind of thing that gets accepted with a 202 and then never produces a result.
+ * Dropping one is logged, because it means the endpoint sent something unexpected.
+ */
+const judge0Languages = (langs: CodingLangVM[]): CodingLangVM[] => {
+  const ok = langs.filter((l) => CM_BY_COMPILER[l.id] !== undefined);
+  const dropped = langs.filter((l) => CM_BY_COMPILER[l.id] === undefined);
+  if (dropped.length > 0) {
+    logger.warn(
+      `[challenges:coding] dropped ${dropped.length} non-judge0 language(s): ` +
+        dropped.map((l) => `${l.name}#${l.id}`).join(', '),
+    );
+  }
+  return ok;
+};
+
+const cmFor = (lang: AllowedLanguageDTO): CodeMirrorLanguage => {
+  const byId = CM_BY_COMPILER[lang?.language_id ?? -1];
+  if (byId) return byId;
+  const n = (lang?.language_name ?? '').toLowerCase();
+  if (n.includes('python')) return 'python';
+  if (n.includes('java')) return 'java';
+  if (n.includes('c++') || n.includes('cpp')) return 'cpp';
+  if (n.includes('javascript')) return 'javascript';
+  return 'c';
+};
+
+/** `examples` may arrive as objects (either key spelling) or as one prose string. */
+const mapExamples = (
+  ex: CodingExampleDTO[] | string | null | undefined,
+): { in: string; out: string; note: string }[] => {
+  if (!ex) return [];
+  if (typeof ex === 'string') return ex.trim() ? [{ in: ex.trim(), out: '', note: '' }] : [];
+  if (!Array.isArray(ex)) return [];
+  return ex.map((e) => ({
+    in: String(e?.input ?? e?.in ?? '').trim(),
+    out: String(e?.output ?? e?.out ?? '').trim(),
+    note: String(e?.explanation ?? e?.note ?? '').trim(),
+  }));
+};
+
+/** `constraints` may arrive as a list or as one newline-separated string. */
+const mapConstraints = (c: string[] | string | null | undefined): string[] => {
+  if (!c) return [];
+  if (Array.isArray(c)) return c.map((x) => String(x ?? '').trim()).filter(Boolean);
+  return String(c)
+    .split(/\r?\n|·/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+};
+
+/** 15 Accepted · 11 Wrong Answer · 12 TLE · 13 MLE · 14 Runtime/System · 3 Compile. */
+const VERDICTS: Record<number, string> = {
+  3: 'Compilation Error',
+  11: 'Wrong Answer',
+  12: 'Time Limit Exceeded',
+  13: 'Memory Limit Exceeded',
+  14: 'Runtime Error',
+  15: 'Accepted',
+};
+const verdictOf = (code: number | undefined, name: string | undefined): string =>
+  (name ?? '').trim() || VERDICTS[code ?? -1] || 'Unknown';
+
+const mapSubmission = (s: CodingSubmissionDTO | null | undefined): CodingSubmissionVM | null => {
+  if (!s) return null;
+  const cases = s.test_cases ?? [];
+  const tests: CodingTestResultVM[] = cases.map((t, i) => ({
+    no: t?.test_case_no ?? t?.no ?? i + 1,
+    status: verdictOf(t?.status_code, t?.status ?? t?.status_name),
+    passed: t?.passed === true || t?.status_code === 15,
+    error: t?.error_message || null,
+  }));
+  const passed = tests.filter((t) => t.passed).length;
+  return {
+    verdict: verdictOf(s.status_code, s.status_name ?? s.status),
+    statusCode: s.status_code ?? 0,
+    score: Math.round(s.score ?? 0),
+    points: s.points ?? s.points_earned ?? 0,
+    passed,
+    total: tests.length,
+    allPassed: s.all_tests_passed === true || (tests.length > 0 && passed === tests.length),
+    code: s.source ?? s.submitted_code ?? s.code ?? '',
+    language: s.language ?? s.language_name ?? '',
+    ms: s.time_taken ?? null,
+    memory: s.memory ?? null,
+    at: s.submitted_at ?? s.created_at ?? '',
+    tests,
+  };
+};
+
+const mapCodingDetail = (d: CodingDetailDTO): CodingDetailVM => {
+  const langs = (d?.allowed_languages ?? []).map(
+    (l): CodingLangVM => ({
+      id: l?.language_id ?? 0,
+      name: l?.language_name ?? '',
+      boilerplate: l?.boiler_plate ?? '',
+      cm: cmFor(l),
+    }),
+  );
+  const breadcrumb = Array.isArray(d?.topics_breadcrumb)
+    ? d.topics_breadcrumb.filter(Boolean).join(' · ')
+    : (d?.topics_breadcrumb ?? '');
+  return {
+    id: d?.cchs_id ?? 0,
+    questionId: d?.question_id ?? 0,
+    title: d?.title ?? '',
+    topic: breadcrumb || d?.category_name || '',
+    description: d?.description ?? '',
+    difficulty: d?.difficulty_level_text || difficultyOf(d?.difficulty ?? 1),
+    hint: d?.hint ? d.hint : null,
+    daysLeft: typeof d?.days_left === 'number' ? d.days_left : null,
+    xp: d?.xp ?? 20,
+    isAttempted: flag(d?.is_attempted),
+    participants: d?.participants ?? 0,
+    testCasesCount: d?.test_cases_count ?? (d?.test_cases_data ?? []).length,
+    examples: mapExamples(d?.examples),
+    constraints: mapConstraints(d?.constraints),
+    languages: judge0Languages(langs),
+    tests: (d?.test_cases_data ?? []).map((t, i) => ({
+      no: t?.no ?? i + 1,
+      in: String(t?.input ?? '').trim(),
+      exp: String(t?.expected ?? t?.output ?? '').trim(),
+    })),
+    submission: mapSubmission(d?.submission),
+  };
+};
+
+/** Exported because the SAME result shape arrives two ways: over REST
+ *  (getSubmissionStatus 200) and as a Centrifugo publication's `payload.data`. Both
+ *  must go through this one mapper. */
+export const mapJudge0Result = (r: Judge0ResultDTO): Judge0ResultVM => {
+  const tests: CodingTestResultVM[] = (r?.test_results ?? []).map((t, i) => ({
+    no: t?.test_case_no ?? i + 1,
+    status: verdictOf(t?.status_code, t?.status),
+    passed: t?.passed === true || t?.status_code === 15,
+    error: t?.error_message || null,
+  }));
+  const passed = tests.filter((t) => t.passed).length;
+  return {
+    ticketId: r?.ticket_id ?? '',
+    submissionType: r?.submission_type === 1 ? 1 : 3,
+    statusCode: r?.status_code ?? 0,
+    verdict: verdictOf(r?.status_code, r?.status_name),
+    score: Math.round(r?.score ?? 0),
+    points: r?.points ?? 0,
+    output: r?.output ?? null,
+    cmpinfo: r?.cmpinfo ?? null,
+    error: r?.error ?? null,
+    ms: r?.time_taken ?? null,
+    memory: r?.memory ?? null,
+    tests,
+    passed,
+    total: tests.length,
+    allPassed: r?.all_tests_passed === true || (tests.length > 0 && passed === tests.length),
+    streak: r?.current_streak ?? 0,
+  };
+};
+
+/**
+ * The student-facing copy the backend sent with a failure.
+ *
+ * This matters more here than elsewhere because the useful sentence is always in the
+ * server's `message` — "Question has already been answered!!", "This challenge has
+ * already been submitted.", "The grading queue is full…" — while the `errors.*` key
+ * the client derives from the status code is generic. judge0's 409 in particular maps
+ * to kind `unknown`, which would otherwise read "something went wrong".
+ *
+ * Both error shapes are covered: an in-body error (status in the body ⇒ `details`) and
+ * a real HTTP 4xx/5xx (⇒ `body.message`).
+ */
+export const serverMessage = (e: unknown, fallback: string): string => {
+  if (e instanceof ApiError) {
+    // A real HTTP 4xx/5xx keeps the whole envelope on `body`…
+    const body = e.body as { message?: unknown } | undefined;
+    if (typeof body?.message === 'string' && body.message.trim()) return body.message.trim();
+    // …an in-body error puts the server's sentence on `details`.
+    if (typeof e.details === 'string' && e.details.trim()) return e.details.trim();
+    // NEVER e.message here — on an ApiError that's the i18n KEY ('errors.server').
+    return fallback;
+  }
+  // A plain Error from our own flow already carries student-facing copy (e.g. the
+  // judge0 grading timeout's "Still grading — check back in a moment.").
+  if (e instanceof Error && e.message.trim()) return e.message.trim();
+  return fallback;
+};
+
 export const challengesApi = {
-  /** GET /challenges/getChallengesHomeData — dashboard payload. */
-  getHomeData: (): Promise<HomeVM> =>
+  /** GET /challenges/getChallengesHomeData — the whole page for ONE tab. */
+  getHomeData: (challengeType: ChallengeType = 'qod'): Promise<HomeVM> =>
     api
-      .get<ChallengeEnvelope<HomeDataDTO>>('/challenges/getChallengesHomeData')
-      .then((res) => safeMap('home', () => mapHome(res.data))),
+      .get<ChallengeEnvelope<HomeDataDTO>>('/challenges/getChallengesHomeData', {
+        params: { challenge_type: challengeType },
+      })
+      .then((res) => safeMap('home', () => mapHome(res.data, challengeType))),
 
   /** GET /challenges/getQODDetailData — the daily MCQ solve page. */
   getQODDetail: (): Promise<QodDetailVM> =>
@@ -230,19 +562,23 @@ export const challengesApi = {
       .get<ChallengeEnvelope<QodDetailDTO>>('/challenges/getQODDetailData')
       .then((res) => safeMap('qod', () => mapQodDetail(res.data))),
 
-  /** POST /challenges/submitQOD — answer is the 1-based option number ("2"). */
-  submitQOD: (input: { id: number; answer: string; timespent?: number }): Promise<unknown> =>
-    api.post(
-      '/challenges/submitQOD',
-      form({
-        id: String(input.id),
-        answer: input.answer,
-        ...(input.timespent != null ? { timespent: String(input.timespent) } : {}),
-      }),
-      { headers: FORM_HEADERS },
-    ),
+  /** POST /challenges/submitQOD — answer is the 1-based option number ("2").
+   *  Returns the graded outcome, so the caller doesn't need to re-fetch to reveal. */
+  submitQOD: (input: { id: number; answer: string; timespent?: number }): Promise<QodSubmitVM> =>
+    api
+      .post<ChallengeEnvelope<QodSubmitDTO>>(
+        '/challenges/submitQOD',
+        form({
+          id: String(input.id),
+          answer: input.answer,
+          ...(input.timespent != null ? { timespent: String(input.timespent) } : {}),
+        }),
+        { headers: FORM_HEADERS },
+      )
+      .then((res) => safeMap('qodSubmit', () => mapQodSubmit(res.data))),
 
-  /** GET /challenges/getPastQuestions — paginated history (has_more, per_page 20). */
+  /** GET /challenges/getPastQuestions — paginated history (has_more, per_page 20).
+   *  Days before today only; `filter_type` follows the active TAB. */
   getPastQuestions: (params: {
     page: number;
     search?: string;
@@ -265,11 +601,20 @@ export const challengesApi = {
         })),
       ),
 
-  /** GET /challenges/getChallengesLeaderboard — full board, paginated. */
-  getLeaderboard: (params: { page: number; per_page?: number }): Promise<LeaderPageVM> =>
+  /** GET /challenges/getChallengesLeaderboard — full board for one tab, paginated.
+   *  All time, the student's section, dense rank; 0 XP ⇒ rank 0 (unranked). */
+  getLeaderboard: (params: {
+    page: number;
+    per_page?: number;
+    challengeType?: ChallengeType;
+  }): Promise<LeaderPageVM> =>
     api
       .get<ChallengeEnvelope<LeaderboardDTO>>('/challenges/getChallengesLeaderboard', {
-        params: { page: params.page, per_page: params.per_page ?? 20 },
+        params: {
+          page: params.page,
+          per_page: params.per_page ?? 20,
+          challenge_type: params.challengeType ?? 'qod',
+        },
       })
       .then((res) =>
         safeMap('leaderboard', () => ({
@@ -280,4 +625,73 @@ export const challengesApi = {
           total: res.data?.total_students ?? 0,
         })),
       ),
+
+  /** GET /challenges/getCodingChallengeDetailData — the coding solve page. Omit the
+   *  id to get the student's current active challenge. `data` is null when there is
+   *  no active challenge or the question is private to another college. */
+  getCodingDetail: (codingChallengeId?: number): Promise<CodingDetailVM | null> =>
+    api
+      .get<
+        ChallengeEnvelope<CodingDetailDTO | null>
+      >('/challenges/getCodingChallengeDetailData', codingChallengeId ? { params: { coding_challenge_id: codingChallengeId } } : undefined)
+      .then((res) => safeMap('codingDetail', () => (res.data ? mapCodingDetail(res.data) : null))),
+
+  /** POST /challenges/judge0/submitCode — starts an execution and returns IMMEDIATELY
+   *  with a ticket (HTTP 202). The result arrives on that ticket's realtime channel.
+   *  Callers should use `runCodeAndAwaitResult` rather than calling this directly. */
+  judge0SubmitCode: async (body: Judge0SubmitBody): Promise<{ ticketId: string }> => {
+    // DIAGNOSTIC: the exact payload, so it can be diffed against the web client's.
+    logger.info(
+      `[judge0:req] coding_challenge_id=${body.coding_challenge_id} ` +
+        `compiler_id=${body.compiler_id} submission_type=${body.submission_type} ` +
+        `time_spent=${JSON.stringify(body.time_spent)} ` +
+        `input_data=${JSON.stringify(body.input_data)} ` +
+        `source.len=${body.source?.length ?? 0}`,
+    );
+    const envelope = await api.post<{ status?: string; message?: string; data?: Judge0TicketDTO }>(
+      '/challenges/judge0/submitCode',
+      body,
+    );
+    logger.info(`[judge0:req] → ${JSON.stringify(envelope)?.slice(0, 300)}`);
+    const ticketId = envelope?.data?.ticket_id;
+    if (!ticketId) {
+      throw new Error(envelope?.message || 'Could not start the run. Please try again.');
+    }
+    return { ticketId };
+  },
+
+  /** GET /challenges/judge0/getSubmissionStatus/<ticket> — 202 while grading, 200 when
+   *  done. NOT a poll: it covers the race where the result is published before our
+   *  subscribe lands, since Centrifugo replays no history to a fresh subscription. */
+  judge0GetSubmissionStatus: async (
+    ticketId: string,
+  ): Promise<{ executing: boolean; data: Judge0ResultVM | null }> => {
+    const envelope = await api.get<{
+      status?: string;
+      executing?: boolean;
+      message?: string;
+      data?: Judge0ResultDTO | null;
+    }>(`/challenges/judge0/getSubmissionStatus/${ticketId}`);
+    // DIAGNOSTIC: the raw status body, truncated. This is the one thing we cannot infer
+    // from the outside — whether a 202 is genuinely "still queued" or already carries a
+    // verdict in a shape we aren't reading.
+    logger.info(`[judge0:status] ${JSON.stringify(envelope)?.slice(0, 400)}`);
+    const raw = envelope?.data ?? null;
+    // TERMINAL IS DECIDED BY THE RESULT, NOT THE FLAG. A 202's `data` is just
+    // `{ ticket_id }`, so a present `status_code` is what actually marks a verdict.
+    // Trusting `executing` alone would hang forever on either of two plausible
+    // backend quirks: a 202 that already embeds the finished result, or a 200 that
+    // omits `executing`. If the verdict is there, we're done either way.
+    const hasVerdict = !!raw && raw.status_code != null;
+    if (!hasVerdict) return { executing: true, data: null };
+    if (envelope?.executing === true) {
+      logger.warn(
+        `[judge0][challenges] status said executing:true but the body carried a verdict ` +
+          `(status_code ${raw?.status_code}) — treating it as final`,
+      );
+    }
+    return { executing: false, data: safeMap('judge0', () => mapJudge0Result(raw)) };
+  },
 };
+
+export type { Judge0SubmissionType };

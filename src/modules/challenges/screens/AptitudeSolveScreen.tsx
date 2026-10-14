@@ -1,25 +1,29 @@
 // Aptitude solve flow — 1:1 with the prototype's AptitudeSolve, wired to the API
 // (getQODDetailData + submitQOD). Single MCQ with optional figure/math, submit →
-// re-fetch detail → grade + solution reveal, Celebration on a correct answer, and
-// the "your progress" panel. Math/options render via MathText (KaTeX).
+// grade + solution reveal, Celebration on a correct answer, and the "your progress"
+// panel. Math/options render via MathText (KaTeX).
 //
-// ⚠️ Reveal depends on the backend populating qod.answer / qod.solution AFTER the
-// answer is submitted (empty before). If a device test shows they stay empty, we
-// fall back to reading submitQOD's own response body.
+// The reveal comes from submitQOD's OWN RESPONSE, which carries the correct answer,
+// the solution, `xp_earned`, `day_streak` and `leaderboard_rank` (handoff §5.4) — so
+// there's no second round trip, and no dependence on the detail endpoint back-filling
+// `answer`/`solution` after the fact. The detail query is still invalidated (the hook
+// does it) so a re-entry shows the answered state from the server.
 import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { showAlert } from '@core/utils';
 
 import { Celebration, Chip, PageHeader, PrimaryButton } from '../components';
+import { rankOfTotal } from '../format';
 import { useQODDetail, useSubmitQOD } from '../hooks/useChallenges';
 import { Icon } from '../Icons';
 import { MathText, SolutionWebView } from '../MathText';
+import { serverMessage } from '../services/challengesApi';
 import { FONTS, inkOn, ORANGE, ST, T } from '../theme';
-import type { MathContent } from '../types';
+import type { MathContent, QodSubmitVM } from '../types';
 
 const tone = ORANGE;
 
@@ -34,6 +38,9 @@ export const AptitudeSolveScreen = (): JSX.Element => {
   const [sel, setSel] = useState<number | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [celebrate, setCelebrate] = useState(false);
+  /** The graded outcome from submitQOD. Null until this session's submit lands (and on
+   *  a re-entry into an already-answered question, where `data` carries it instead). */
+  const [result, setResult] = useState<QodSubmitVM | null>(null);
   const startedAt = useRef(Date.now());
 
   // If the day's QOD is already answered, open straight into the revealed state.
@@ -68,24 +75,34 @@ export const AptitudeSolveScreen = (): JSX.Element => {
     );
   }
 
-  const correctIdx = data.correctIndex;
+  // Prefer this session's submit response over the cached detail — it is the
+  // authoritative, freshest grade.
+  const correctIdx = result?.correctIndex ?? data.correctIndex;
+  const solution = result?.solution ?? data.solution;
   const correct =
-    submitted && (data.correctlyAnswered || (correctIdx != null && sel === correctIdx));
+    submitted &&
+    (result?.correctlyAnswered ??
+      (data.correctlyAnswered || (correctIdx != null && sel === correctIdx)));
   const Sx = data.stats;
+  // The streak AFTER this answer (the cached detail still holds the pre-submit value).
+  const streakNow = result?.dayStreak ?? Sx.streak;
+  const xpEarned = result?.xpEarned ?? data.xp;
 
   const submit = async (): Promise<void> => {
     if (sel == null) return;
     const timespent = Math.max(0, Math.round((Date.now() - startedAt.current) / 1000));
     try {
       // answer is the 1-based option number (option 1 → "1", option 2 → "2", …)
-      await submitM.mutateAsync({ id: data.id, answer: String(sel + 1), timespent });
-      const r = await refetch();
+      const r = await submitM.mutateAsync({ id: data.id, answer: String(sel + 1), timespent });
+      setResult(r);
       setSubmitted(true);
-      const ok =
-        r.data?.correctlyAnswered || (r.data?.correctIndex != null && r.data.correctIndex === sel);
-      if (ok) setCelebrate(true);
-    } catch {
-      showToast("Couldn't submit your answer. Please try again.");
+      if (r.correctlyAnswered) setCelebrate(true);
+    } catch (e) {
+      // A question can be answered ONCE, ever, and only on its own day — those come back
+      // as the backend's own sentence ("Question has already been answered!!", "Question
+      // time is closed…"), which is far more useful than generic copy. Offline is already
+      // alerted by the api chokepoint, and `showAlert` is the shared popup.
+      showAlert(serverMessage(e, "Couldn't submit your answer. Please try again."));
     }
   };
 
@@ -212,7 +229,7 @@ export const AptitudeSolveScreen = (): JSX.Element => {
                 <>
                   <Icon.check size={15} color={ST.success} />
                   <Text style={[styles.explainTitle, { color: ST.success }]}>
-                    Correct! Streak now {Sx.streak} days
+                    Correct! Streak now {streakNow} days
                   </Text>
                 </>
               ) : (
@@ -222,15 +239,19 @@ export const AptitudeSolveScreen = (): JSX.Element => {
                 </>
               )}
             </View>
-            {data.solution ? (
-              /^https?:\/\//i.test(data.solution) ? (
-                <SolutionWebView url={data.solution} />
+            {solution ? (
+              /^https?:\/\//i.test(solution) ? (
+                <SolutionWebView url={solution} />
               ) : (
-                <Text style={styles.explainText}>{data.solution}</Text>
+                <Text style={styles.explainText}>{solution}</Text>
               )
             ) : (
               <Text style={styles.explainText}>
-                {correct ? 'Nice work.' : 'Review this topic and try tomorrow’s question.'}
+                {correct
+                  ? 'Nice work.'
+                  : // A wrong answer still counts for the streak (handoff §4.1) — worth
+                    // saying, so the student doesn't think they lost it.
+                    `Your streak still counts — now ${streakNow} days. Review this topic and try tomorrow’s question.`}
               </Text>
             )}
           </View>
@@ -272,7 +293,11 @@ export const AptitudeSolveScreen = (): JSX.Element => {
             <View style={[styles.rankPill, { backgroundColor: tone.soft }]}>
               <Icon.trophy size={11} color={tone.solid} />
               <Text style={[styles.rankText, { color: tone.ink }]}>
-                #{data.rankToday} of {data.rankTotal}
+                {/* Dense, all-time, section-scoped; 0 XP ⇒ 0 ⇒ "Not ranked yet", never
+                    "#0". After a submit the response's own ordinal ("3rd") is fresher. */}
+                {result && result.rankLabel !== '-'
+                  ? `${result.rankLabel} of ${data.rankTotal}`
+                  : rankOfTotal(data.rankToday, data.rankTotal)}
               </Text>
             </View>
           </View>
@@ -310,14 +335,16 @@ export const AptitudeSolveScreen = (): JSX.Element => {
         </View>
       </ScrollView>
 
+      {/* The XP and streak the SUBMIT actually awarded, not the question's advertised
+          values (they match at 20/correct today, but the response is the source of truth). */}
       <Celebration
         show={celebrate}
         onClose={() => setCelebrate(false)}
-        xp={data.xp}
+        xp={xpEarned}
         accent={tone}
         title="Spot on!"
         subtitle={`${data.topic} — nailed it.`}
-        streak={Sx.streak}
+        streak={streakNow}
       />
     </View>
   );
