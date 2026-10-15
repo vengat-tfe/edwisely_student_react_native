@@ -231,6 +231,23 @@ const BANNER: Record<BannerTone, { bg: string; fg: string }> = {
 };
 
 /** Icon + text notice (web: the anonymity / submitted / reopened / missed callouts). */
+/** Campaign description (faculty-authored) shown above a form / hub. Renders nothing when blank. */
+export const DescriptionBlock = ({
+  text,
+  style,
+}: {
+  text: string | null | undefined;
+  style?: StyleProp<ViewStyle>;
+}): JSX.Element | null => {
+  const t = text?.trim();
+  if (!t) return null;
+  return (
+    <View style={[styles.descBlock, style]}>
+      <Text style={styles.descText}>{t}</Text>
+    </View>
+  );
+};
+
 export const Banner = ({
   tone,
   icon: Lead,
@@ -331,6 +348,15 @@ export const OrphanRow = ({ square }: { square: boolean }): JSX.Element => (
 );
 
 const styles = StyleSheet.create({
+  descBlock: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  descText: { fontSize: 13, lineHeight: 19, fontFamily: FONTS.sans, color: T.muted },
   center: { alignItems: 'center', justifyContent: 'center' },
   flex1: { flex: 1 },
   header: {

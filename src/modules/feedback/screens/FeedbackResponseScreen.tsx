@@ -28,13 +28,14 @@ import { QuestionCard } from '../components/QuestionCard';
 import {
   Banner,
   Bar,
+  DescriptionBlock,
   ErrorStrip,
   OutlineButton,
   PageHeader,
   pctOf,
   PrimaryButton,
   SectionLabel,
-} from '../components/ui';
+} from '../components/FeedbackUIKit';
 import {
   allQuestions,
   buildAnswerPayload,
@@ -174,9 +175,11 @@ export const FeedbackResponseScreen = (): JSX.Element => {
   const submittingRef = useRef(false);
   const inflightSave = useRef<Promise<unknown> | null>(null);
   const recheckRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));
+  // The server refused (removed / withdrawn / closed) and the "leaving" alert is showing.
+  const leavingRef = useRef(false);
 
   const flush = useCallback((): void => {
-    if (submittingRef.current) return;
+    if (submittingRef.current || leavingRef.current) return;
     const { form: f, drafts: d, view: v } = latest.current;
     if (!f || v !== 'form' || !serverSavable(f)) return;
     const sig = sigOf(f, d);
@@ -231,10 +234,13 @@ export const FeedbackResponseScreen = (): JSX.Element => {
   const recheckForm = useCallback(
     (): Promise<boolean> =>
       formQ.refetch().then((res) => {
+        // Already leaving (the refusal alert is up) — never queue a second popup / goBack.
+        if (leavingRef.current) return true;
         if (res.isError) {
           // Only a real refusal (removed from the audience, withdrawn, closed…) leaves the
           // screen — a network blip must not throw a student out of a half-written form.
           if (refusalMessage(res.error) == null) return false;
+          leavingRef.current = true;
           showAlert(unavailableMessage(res.error), () => navigation.goBack());
           return true;
         }
@@ -260,7 +266,8 @@ export const FeedbackResponseScreen = (): JSX.Element => {
   );
   // flush (above) needs this, but is declared first — read through a ref.
   recheckRef.current = recheckForm;
-  const recheckSoon = useCoalesced((): void => void recheckForm());
+  // Short delay: a removed student should be taken off the form right away.
+  const recheckSoon = useCoalesced((): void => void recheckForm(), 400);
   useFeedbackCampaignEvents(feedbackId, recheckSoon);
 
   // End time reached while an editable form / review is open: the backend refuses every
@@ -321,8 +328,11 @@ export const FeedbackResponseScreen = (): JSX.Element => {
       } catch (err) {
         if (isOfflineError(err)) return;
         const refusal = refusalMessage(err);
-        if (refusal) showAlert(refusal, () => navigation.goBack());
-        else showAlert('Could not save your answers — please try again.');
+        if (refusal) {
+          if (leavingRef.current) return;
+          leavingRef.current = true;
+          showAlert(refusal, () => navigation.goBack());
+        } else showAlert('Could not save your answers — please try again.');
         return;
       }
     }
@@ -362,6 +372,8 @@ export const FeedbackResponseScreen = (): JSX.Element => {
       // can't be submitted any more.
       const refusal = refusalMessage(err);
       if (refusal) {
+        if (leavingRef.current) return;
+        leavingRef.current = true;
         showAlert(refusal, () => navigation.goBack());
         return;
       }
@@ -531,6 +543,8 @@ export const FeedbackResponseScreen = (): JSX.Element => {
             ) : null}
           </View>
 
+          <DescriptionBlock text={form.description} />
+
           {wasMissed ? (
             <Banner tone="danger" icon={Icon.x}>
               This feedback closed before you submitted a response — no answer was recorded.
@@ -634,6 +648,8 @@ export const FeedbackResponseScreen = (): JSX.Element => {
             </Text>
           </View>
         ) : null}
+
+        <DescriptionBlock text={form.description} />
 
         <Banner tone="muted" icon={Icon.shield}>
           {form.is_anonymous ? 'Your rating is anonymous to faculty. ' : ''}

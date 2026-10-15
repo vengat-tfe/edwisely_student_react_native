@@ -25,7 +25,7 @@ import {
   type FeedbackQuestion,
 } from '../types';
 
-import { OptionRow, OrphanRow } from './ui';
+import { OptionRow, OrphanRow } from './FeedbackUIKit';
 
 // ── scale: min..max button grid ──
 const ScaleField = ({

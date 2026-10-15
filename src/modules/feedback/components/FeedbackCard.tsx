@@ -8,7 +8,7 @@ import { Icon, type IconCmp } from '../Icons';
 import { FONTS, inkOn, PRIMARY, ST, T } from '../theme';
 import type { CardStatus } from '../types';
 
-import { HexIcon } from './ui';
+import { HexIcon } from './FeedbackUIKit';
 
 export const STATUS_CHIP: Record<CardStatus, { label: string; color: string; bg: string }> = {
   pending: { label: 'Pending', color: ST.warning, bg: ST.warningSoft },
@@ -34,6 +34,7 @@ export const StatusChip = ({ status }: { status: CardStatus }): JSX.Element => {
 export const FeedbackCard = ({
   title,
   subtitle,
+  description,
   icon: CardIcon,
   status,
   isLarge,
@@ -43,6 +44,8 @@ export const FeedbackCard = ({
 }: {
   title: string;
   subtitle: ReactNode;
+  /** Optional campaign description, clamped to 2 lines under the subtitle. */
+  description?: string | null;
   icon: IconCmp;
   status: CardStatus;
   isLarge?: boolean;
@@ -84,6 +87,11 @@ export const FeedbackCard = ({
           {title}
         </Text>
         <Text style={[styles.sub, isLarge ? styles.subLarge : styles.subSmall]}>{subtitle}</Text>
+        {description?.trim() ? (
+          <Text style={styles.desc} numberOfLines={2}>
+            {description.trim()}
+          </Text>
+        ) : null}
         {progressSlot ? <View style={styles.progress}>{progressSlot}</View> : null}
       </View>
       {showChip ? <StatusChip status={status} /> : null}
@@ -109,6 +117,7 @@ const styles = StyleSheet.create({
   sub: { fontSize: 12, lineHeight: 17 },
   subLarge: { color: T.muted, fontFamily: FONTS.sans, marginTop: 1 },
   subSmall: { color: T.mutedSoft, fontFamily: FONTS.mono, marginTop: 2 },
+  desc: { fontSize: 12, lineHeight: 17, fontFamily: FONTS.sans, color: T.muted, marginTop: 4 },
   progress: { marginTop: 10 },
   chip: { paddingVertical: 2, paddingHorizontal: 8, borderRadius: 999, flexShrink: 0 },
   chipText: {

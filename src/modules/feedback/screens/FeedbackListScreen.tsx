@@ -20,7 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
 
-import { Bar, Banner, ErrorStrip, PageHeader, pctOf } from '../components/ui';
+import { Bar, Banner, ErrorStrip, PageHeader, pctOf } from '../components/FeedbackUIKit';
 import { FeedbackCard } from '../components/FeedbackCard';
 import {
   effectiveStatus,
@@ -79,6 +79,7 @@ const ItemCard = ({
     return (
       <FeedbackCard
         title={item.title}
+        description={item.description}
         subtitle={
           isUpcoming ? (
             `${lead}${opens ?? `${total} subjects to review`}`
@@ -119,6 +120,7 @@ const ItemCard = ({
   return (
     <FeedbackCard
       title={item.title}
+      description={item.description}
       subtitle={
         isUpcoming ? (
           (opens ?? base)

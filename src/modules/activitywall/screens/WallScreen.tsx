@@ -409,6 +409,16 @@ export function WallScreen(): JSX.Element {
       });
       return;
     }
+    if (a.featureId === 49) {
+      // New Feedback campaigns (the in-app `feedback` module, not the legacy native flows).
+      // activity_id is the campaign's feedback_id; FeedbackLaunch resolves hub vs form.
+      // Back pops straight to the wall (the launcher replaces itself).
+      parent?.navigate('feedback', {
+        screen: 'FeedbackLaunch',
+        params: { feedbackId: String(a.activityId) },
+      });
+      return;
+    }
     // Feedback cards — the ported native (iOS) flows: 6 General, 7 Unit, 8 Subject.
     // ⚠️ PLATFORM: iOS-only native flows; on Android useOpenFeedback shows the
     // "isn't available" toast (same as before these were wired).

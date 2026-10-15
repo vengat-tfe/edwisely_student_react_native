@@ -15,7 +15,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useEffect, useState } from 'react';
 
 import { FeedbackCard } from '../components/FeedbackCard';
-import { Banner, Bar, ErrorStrip, PageHeader, pctOf, SectionLabel } from '../components/ui';
+import {
+  Banner,
+  Bar,
+  DescriptionBlock,
+  ErrorStrip,
+  PageHeader,
+  pctOf,
+  SectionLabel,
+} from '../components/FeedbackUIKit';
 import {
   istInstantMs,
   sortedSubjects,
@@ -107,6 +115,8 @@ export const FeedbackSemHubScreen = (): JSX.Element => {
             />
           ) : (
             <>
+              <DescriptionBlock text={hub.description} style={styles.desc} />
+
               <View style={styles.progCard}>
                 <View style={styles.progHead}>
                   <Text style={styles.progTitle}>
@@ -161,6 +171,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
   loader: { paddingVertical: 48, alignItems: 'center' },
   body: { paddingTop: 20, paddingHorizontal: 16 },
+  desc: { marginBottom: 14 },
   progCard: {
     backgroundColor: T.surface,
     borderWidth: 1,

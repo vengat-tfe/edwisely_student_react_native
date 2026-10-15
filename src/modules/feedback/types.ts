@@ -202,6 +202,9 @@ export type CardStatus =
 /** Per-module navigation params. */
 export type FeedbackStackParamList = {
   FeedbackList: undefined;
+  /** Deep-link entry (activity wall): resolves the campaign type, then replaces itself with
+   *  FeedbackSemHub (Subject campaign) or FeedbackResponse. */
+  FeedbackLaunch: { feedbackId: string };
   FeedbackSemHub: { feedbackId: string };
   /** One screen renders the form, the read-only review and the submitted screen for a
    *  campaign (csmId set → one subject of a semester campaign). */
