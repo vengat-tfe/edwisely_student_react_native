@@ -104,7 +104,8 @@ export const GrievanceDetailScreen = (): JSX.Element => {
             : 1
           : 0;
   const next = LEVELS[LEVELS.indexOf(g.level) + 1];
-  const canEscalate = !!s?.over && !!next;
+  // Students may only escalate counsellor → HOD, when the counsellor has not acknowledged in time.
+  const canEscalate = s?.kind === 'ack' && g.level === 'counsellor' && !!next;
   const open = g.status !== 'closed';
   const composer = open && g.status !== 'resolved';
   const doneActions = g.actions.filter((a) => a.status === 'done').length;

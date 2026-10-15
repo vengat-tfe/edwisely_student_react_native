@@ -15,3 +15,6 @@ export type { GrievancesStackParamList } from './types';
 
 // Used by the Help Center home: the "college grievance" banner (gated per college).
 export { GrievanceHelpEntry } from './components/HelpEntry';
+
+// Mounted once in the authenticated shell (RootNavigator) for live grievance updates.
+export { GrievanceLiveBridge } from './components/GrievanceLiveBridge';

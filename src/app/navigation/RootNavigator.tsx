@@ -25,6 +25,7 @@ import {
   selectIsAuthenticated,
   useSessionBootstrap,
 } from '@modules/auth';
+import { GrievanceLiveBridge } from '@modules/grievances';
 import { useAppDispatch, useAppSelector } from '@store';
 
 import { SplashScreen } from '../SplashScreen';
@@ -192,6 +193,7 @@ export const RootNavigator = (): JSX.Element => {
     >
       {/* GC_015 — disable the iOS left→right swipe-back gesture app-wide (module-to-module
           level here; each module stack also sets gestureEnabled:false). */}
+      {isAuthed && <GrievanceLiveBridge />}
       <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
         {screens.map((mod) => (
           // Dynamic registration: the route name is resolved at runtime from the
