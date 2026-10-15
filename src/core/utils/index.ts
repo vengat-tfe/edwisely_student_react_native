@@ -1,3 +1,4 @@
+export { enterExamScreen, isExamOnScreen, subscribeExamPresence } from './examPresence';
 export { logger } from './logger';
 export type { Logger } from './logger';
 export * from './validators';

@@ -74,6 +74,26 @@ export const objErrorMessage = (e: unknown): string => {
   return 'Something went wrong. Please try again.';
 };
 
+/**
+ * Is this attempt already FINAL on the server — submitted from another device (the same student
+ * also open on web), or closed by the deadline/faculty?
+ *
+ * Retrying can never succeed, so the exam screen must land on the Submitted screen instead of
+ * showing "Could not submit the test. Please try again." It used to treat every failure as
+ * retryable, which TRAPPED a student who had submitted from web: the alert returned every time,
+ * and because the screen never navigated away the exam guard never unmounted — so the phone
+ * stayed PINNED and back just reopened the exam (reported from QA).
+ *
+ * 409 is the backend's signal here ("Test is already submitted!" / "Test is already closed!");
+ * the message check is a backstop in case it ever arrives with a different status.
+ */
+export const isAlreadyFinalised = (e: unknown): boolean => {
+  if (!(e instanceof ApiError)) return false;
+  if (e.status === 409) return true;
+  const m = objErrorMessage(e).toLowerCase();
+  return m.includes('already submitted') || m.includes('already closed');
+};
+
 // ── time helpers ─────────────────────────────────────────────────────────────
 const pad = (n: number): string => String(n).padStart(2, '0');
 const stamp = (d: Date): string =>
@@ -91,13 +111,14 @@ const stamp = (d: Date): string =>
  */
 interface Timing {
   startedAt: Map<number, string>; // question_id → first-seen timestamp
-  /** Closed intervals NOT yet accepted by the server, per question. Cleared only when a save
-   *  SUCCEEDS — so an offline/failed save keeps its time and folds it into the next report
-   *  instead of losing it, and a successful one can never be counted twice. */
+  /** Closed intervals not yet handed to the server, per question.
+   *
+   *  A payload TAKES its intervals out of here as it is built, and they are pushed back only if
+   *  the request never reaches the server (offline, or a failed POST) — so time is never lost
+   *  and never sent twice. Holding them until a save SUCCEEDED raced: two saves for the same
+   *  question in flight together (fast back-and-forth navigation) both carried the first
+   *  interval, and the server SUMS, so it was counted twice — QA saw the timer double. */
   pending: Map<number, [string, string, number][]>;
-  /** How many of a question's pending intervals the last built payload included, so a success
-   *  clears exactly those and not any that accumulated while the request was in flight. */
-  inFlight: Map<number, number>;
   activeId: number | null;
   enterAt: Date | null;
 }
@@ -124,7 +145,6 @@ export const useObjectiveExam = (testId: number) => {
   const t = useRef<Timing>({
     startedAt: new Map(),
     pending: new Map(),
-    inFlight: new Map(),
     activeId: null,
     enterAt: null,
   }).current;
@@ -208,7 +228,7 @@ export const useObjectiveExam = (testId: number) => {
       const span: ObjAnswerPayload['timetaken'] = unsent.length
         ? [unsent[0]![0], unsent[unsent.length - 1]![1], secs]
         : [];
-      t.inFlight.set(q.id, unsent.length); // cleared from `pending` only once the save succeeds
+      t.pending.delete(q.id); // taken for this report; restoreTime puts them back if it fails
       const payload: ObjAnswerPayload = {
         question_id: q.id,
         question_option_id: optionId != null ? [optionId] : [],
@@ -230,18 +250,17 @@ export const useObjectiveExam = (testId: number) => {
     [t, flush],
   );
 
-  /** Mark the intervals that a payload carried as accepted by the server — the ONLY place
-   *  `pending` is cleared. Splices exactly the count that was sent, so any interval that closed
-   *  while the request was in flight survives and goes out with the next report. */
-  const markReported = useCallback(
-    (questionId: number): void => {
-      const n = t.inFlight.get(questionId) ?? 0;
-      t.inFlight.delete(questionId);
-      if (n <= 0) return;
-      const list = t.pending.get(questionId);
-      if (!list) return;
-      list.splice(0, n);
-      if (list.length === 0) t.pending.delete(questionId);
+  /** Push a payload's time back into `pending` because the request never reached the server.
+   *  Rebuilt from the payload itself, so nothing has to be remembered about what it carried —
+   *  and it goes to the FRONT, keeping the intervals in the order they happened. */
+  const restoreTime = useCallback(
+    (payload: ObjAnswerPayload): void => {
+      const [start, end, secs] = payload.timetaken;
+      if (typeof start !== 'string' || typeof end !== 'string' || typeof secs !== 'number') return;
+      if (secs <= 0) return;
+      const list = t.pending.get(payload.question_id) ?? [];
+      list.unshift([start, end, secs]);
+      t.pending.set(payload.question_id, list);
     },
     [t],
   );
@@ -249,18 +268,18 @@ export const useObjectiveExam = (testId: number) => {
   // Background per-answer save: fire-and-forget, no popup. Skipped while offline (the answer
   // stays in the screen's local state and is re-sent in the final submission).
   //
-  // Time is cleared ONLY on success: offline or a failed POST leaves this question's intervals
-  // pending, so they're folded into the next report instead of being lost. Since the server SUMS
-  // what it receives, never clearing optimistically is what keeps a retry from double-counting.
+  // Offline or a failed POST puts the time BACK, so it rides along with the next report instead
+  // of being lost. Since the server SUMS what it receives, the time must leave `pending` exactly
+  // once — taken when the payload is built, returned only if the request didn't happen.
   const saveAnswer = useCallback(
     (payload: ObjAnswerPayload): void => {
-      if (!isOnline()) return;
-      void objectiveApi
-        .saveAnswer(testId, payload)
-        .then(() => markReported(payload.question_id))
-        .catch(() => {});
+      if (!isOnline()) {
+        restoreTime(payload);
+        return;
+      }
+      void objectiveApi.saveAnswer(testId, payload).catch(() => restoreTime(payload));
     },
-    [testId, markReported],
+    [testId, restoreTime],
   );
 
   // Final submission — the screen awaits this and shows its own loader/alert, so the
@@ -276,7 +295,10 @@ export const useObjectiveExam = (testId: number) => {
     // Datadog custom actions — support/debug signal for exam submission outcomes. Fire-and-forget
     // (the seam swallows); the screen still owns its own loader/alert UX via meta.silent above.
     onSuccess: () => datadog.rum.addAction('assessment.submit_succeeded', { test_id: testId }),
-    onError: (e) => {
+    onError: (e, vars) => {
+      // The submit carried each answer's unreported time and it didn't land — put it back, so a
+      // retry still reports it (the screen re-arms and lets the student submit again).
+      vars.answers.forEach(restoreTime);
       if (isOfflineError(e)) return; // offline is handled globally, not a real submit failure
       datadog.rum.addAction('assessment.submit_failed', {
         test_id: testId,

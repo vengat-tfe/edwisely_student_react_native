@@ -1243,12 +1243,16 @@ var KioskGuard = class {
     });
   }
   engage() {
-    var _a, _b;
+    var _a, _b, _c, _d;
     if (this.stopped || ((_b = (_a = this.config).isExamEnding) == null ? void 0 : _b.call(_a))) return;
     const now = Date.now();
     if (now - this.lastEngageAt < ENGAGE_COOLDOWN_MS) return;
     this.lastEngageAt = now;
     if (ExamGuardNative10 == null ? void 0 : ExamGuardNative10.enterKioskModeWithAdmin) {
+      try {
+        (_d = (_c = this.config).onKioskPrompt) == null ? void 0 : _d.call(_c);
+      } catch (e) {
+      }
       ExamGuardNative10.enterKioskModeWithAdmin();
     }
   }
