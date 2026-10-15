@@ -28,12 +28,11 @@ import {
   ActivityIndicator,
   AppState,
   Keyboard,
-  KeyboardAvoidingView,
+  TouchableWithoutFeedback,
   Platform,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
@@ -124,15 +123,15 @@ const attemptFromResult = (
   lang: string,
   seq: number,
 ): AttemptVM => ({
-  id: `${r.submissionType === 1 ? 'run' : 'sub'}-${r.ticketId || seq}`,
-  kind: r.submissionType === 1 ? 'run' : 'submit',
+  id: `${r.submissionType === 2 ? 'run' : 'sub'}-${r.ticketId || seq}`,
+  kind: r.submissionType === 2 ? 'run' : 'submit',
   at: 'Just now',
   code,
   lang,
   verdict: r.verdict,
   passed: r.passed,
   total: r.total,
-  points: r.submissionType === 1 ? null : r.points,
+  points: r.submissionType === 2 ? null : r.points,
   ms: r.ms,
   memory: r.memory,
   allPassed: r.allPassed,
@@ -346,8 +345,7 @@ export const CodingSolveScreen = (): JSX.Element => {
   // Execution. `busy` drives the button spinners; `shown` is what the sheet displays.
   const [busy, setBusy] = useState<'run' | 'submit' | null>(null);
   const [shown, setShown] = useState<Judge0ResultVM | null>(null);
-  const [sheet, setSheet] = useState<'none' | 'run' | 'result' | 'history'>('none');
-  const [stdin, setStdin] = useState('');
+  const [sheet, setSheet] = useState<'none' | 'result' | 'history'>('none');
   const [attempts, setAttempts] = useState<AttemptVM[]>([]);
   const [histFilter, setHistFilter] = useState<'all' | 'submit' | 'run'>('all');
   const [openAtt, setOpenAtt] = useState<string | null>(null);
@@ -361,7 +359,14 @@ export const CodingSolveScreen = (): JSX.Element => {
   const boilerplateRef = useRef('');
   useEffect(() => {
     if (!detail || lang) return;
-    const first = detail.languages[0] ?? null;
+    // Start on the language the SUBMISSION used, not simply the first chip — otherwise
+    // re-opening a Python submission shows the review under "C" (QA). The payload gives
+    // either an id or a name; the mapper has already reduced both to `compilerId`.
+    const submitted = detail.submission?.compilerId;
+    const first =
+      (submitted != null ? detail.languages.find((l) => l.id === submitted) : undefined) ??
+      detail.languages[0] ??
+      null;
     setLang(first);
     // A previous graded submission's source beats the boilerplate — that's what the
     // student last wrote, and after a submit the editor is read-only anyway.
@@ -512,17 +517,14 @@ export const CodingSolveScreen = (): JSX.Element => {
       const result = await runCodeAndAwaitResult({
         // The ASSIGNMENT id — `cchs_id`, not the question id.
         coding_challenge_id: detail.id,
-        compiler_id: lang.id,
+        // The contract changed: a language SLUG, not the numeric compiler_id, and Run
+        // is type 2 (against the visible test cases) — type 1 is now rejected with
+        // "submission_type must be 2(run) or 3(submit)". Byte-identical to the web
+        // client's body.
+        language: lang.slug,
         source: liveCode.current,
-        submission_type: kind === 'run' ? 1 : 3,
-        // Match the web reference client's payload EXACTLY for the common case. It sends
-        // `time_spent` on BOTH a Run and a Submit (the doc calls it optional and
-        // "counted on type 3 only", but web — the known-working client — always sends
-        // it), and it never sends `input_data` at all. So we only add `input_data` when
-        // the student actually typed custom stdin; with it empty the body is now
-        // byte-identical to web's.
+        submission_type: kind === 'run' ? 2 : 3,
         time_spent: timeSpent(),
-        ...(kind === 'run' && stdin.trim() ? { input_data: stdin } : {}),
       });
       setShown(result);
       seq.current += 1;
@@ -714,59 +716,59 @@ export const CodingSolveScreen = (): JSX.Element => {
         </ScrollView>
       ) : null}
 
-      {/* toolbar */}
-      <View style={styles.toolbar}>
-        <Text style={styles.toolbarLabel}>Editor</Text>
-        <Touchable
-          accessibilityLabel="Attempts"
-          onPress={() => {
-            dismissKeyboard();
-            setSheet('history');
-          }}
-          style={styles.toolBtn}
-        >
-          <Icon.clock size={12} color={T.muted} />
-          <Text style={styles.toolBtnText}>Attempts · {historyRows.length}</Text>
-        </Touchable>
-        {!locked ? (
+      {/* toolbar — also the tap-outside target that closes the keyboard (QA: the IME
+          covered the Submit bar with no way to dismiss it). Deliberately NOT wrapped
+          around the editor: a touch responder over it swallows the drag and the editor
+          stops scrolling (the same mistake GoCode had to undo). */}
+      <TouchableWithoutFeedback onPress={dismissKeyboard} accessible={false}>
+        <View style={styles.toolbar}>
+          <Text style={styles.toolbarLabel}>Editor</Text>
           <Touchable
-            accessibilityLabel="Reset code"
-            onPress={resetCode}
-            style={[styles.toolBtn, { marginLeft: 'auto' }]}
+            accessibilityLabel="Attempts"
+            onPress={() => {
+              dismissKeyboard();
+              setSheet('history');
+            }}
+            style={styles.toolBtn}
           >
-            <Icon.refresh size={12} color={T.muted} />
-            <Text style={styles.toolBtnText}>Reset</Text>
+            <Icon.clock size={12} color={T.muted} />
+            <Text style={styles.toolBtnText}>Attempts · {historyRows.length}</Text>
           </Touchable>
-        ) : null}
-        <Touchable
-          accessibilityLabel="Run code"
-          disabled={busy != null || !hasCode}
-          onPress={() => {
-            // Opens the sheet rather than executing — so it needs its own dismissal,
-            // and this is the one that was leaving the sheet behind the keyboard.
-            dismissKeyboard();
-            setSheet('run');
-          }}
-          style={[
-            styles.toolBtn,
-            {
-              borderColor: tone.solid,
-              backgroundColor: tone.soft,
-              marginLeft: locked ? 'auto' : 0,
-              opacity: busy != null || !hasCode ? 0.5 : 1,
-            },
-          ]}
-        >
-          {busy === 'run' ? (
-            <ActivityIndicator size="small" color={tone.solid} />
-          ) : (
-            <Icon.play size={11} color={tone.solid} />
-          )}
-          <Text style={[styles.toolBtnText, { color: tone.ink, fontFamily: FONTS.sansBold }]}>
-            Run
-          </Text>
-        </Touchable>
-      </View>
+          {!locked ? (
+            <Touchable
+              accessibilityLabel="Reset code"
+              onPress={resetCode}
+              style={[styles.toolBtn, { marginLeft: 'auto' }]}
+            >
+              <Icon.refresh size={12} color={T.muted} />
+              <Text style={styles.toolBtnText}>Reset</Text>
+            </Touchable>
+          ) : null}
+          <Touchable
+            accessibilityLabel="Run code"
+            disabled={busy != null || !hasCode}
+            onPress={() => void execute('run')}
+            style={[
+              styles.toolBtn,
+              {
+                borderColor: tone.solid,
+                backgroundColor: tone.soft,
+                marginLeft: locked ? 'auto' : 0,
+                opacity: busy != null || !hasCode ? 0.5 : 1,
+              },
+            ]}
+          >
+            {busy === 'run' ? (
+              <ActivityIndicator size="small" color={tone.solid} />
+            ) : (
+              <Icon.play size={11} color={tone.solid} />
+            )}
+            <Text style={[styles.toolBtnText, { color: tone.ink, fontFamily: FONTS.sansBold }]}>
+              Run
+            </Text>
+          </Touchable>
+        </View>
+      </TouchableWithoutFeedback>
 
       {/* editor */}
       <View style={{ flex: 1, paddingHorizontal: 14, paddingBottom: 14 }}>
@@ -861,63 +863,6 @@ export const CodingSolveScreen = (): JSX.Element => {
               <ProblemBody d={d} showHint={showHint} setShowHint={setShowHint} />
             </ScrollView>
           </View>
-        </View>
-      ) : null}
-
-      {/* RUN — custom input sheet. Run is "run with custom input" now: it feeds this
-          stdin to the program and returns its stdout, and is never graded. */}
-      {sheet === 'run' ? (
-        <View style={styles.sheetOverlay}>
-          <Touchable
-            accessibilityLabel="Close"
-            onPress={() => setSheet('none')}
-            style={StyleSheet.absoluteFill}
-          >
-            <View />
-          </Touchable>
-          <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            style={styles.sheetKeyboard}
-          >
-            <View style={[styles.sheet, { paddingBottom: insets.bottom }]}>
-              <View style={styles.sheetHead}>
-                <Icon.play size={14} color={T.muted} />
-                <Text style={[styles.sheetTitleSm, { flex: 1 }]}>Run with custom input</Text>
-                <Touchable
-                  accessibilityLabel="Close"
-                  onPress={() => setSheet('none')}
-                  style={styles.sheetClose}
-                >
-                  <Icon.x size={14} color={T.muted} />
-                </Touchable>
-              </View>
-              <View style={{ padding: 16, gap: 11 }}>
-                <Text style={styles.runNote}>
-                  Ungraded and unlimited — this feeds your input to the program on stdin and shows
-                  what it prints. Use Submit when you&apos;re ready to be graded.
-                </Text>
-                <TextInput
-                  value={stdin}
-                  onChangeText={setStdin}
-                  placeholder="stdin (leave blank for none)"
-                  placeholderTextColor={EDITOR.gutter}
-                  multiline
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  spellCheck={false}
-                  style={styles.stdinInput}
-                />
-                <PrimaryButton
-                  label="Run"
-                  icon="play"
-                  tone={tone}
-                  height={44}
-                  loading={busy === 'run'}
-                  onPress={() => void execute('run')}
-                />
-              </View>
-            </View>
-          </KeyboardAvoidingView>
         </View>
       ) : null}
 
@@ -1151,9 +1096,9 @@ const ResultBody = ({ r }: { r: Judge0ResultVM }): JSX.Element => {
       {r.error && r.error.trim() !== (r.cmpinfo ?? '').trim() ? (
         <OutputBox label="error" text={r.error} />
       ) : null}
-      {r.submissionType === 1 ? (
-        <OutputBox label="stdout" text={r.output ?? '(no output)'} />
-      ) : null}
+      {/* A type-2 Run returns the visible test cases, and `output` only when the
+          program printed something outside them. */}
+      {r.submissionType === 2 && r.output ? <OutputBox label="stdout" text={r.output} /> : null}
 
       {r.tests.length > 0 ? (
         <View style={{ gap: 8 }}>
@@ -1436,7 +1381,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(18,16,14,0.45)',
     justifyContent: 'flex-end',
   },
-  sheetKeyboard: { justifyContent: 'flex-end' },
   sheet: {
     backgroundColor: T.surface,
     borderTopLeftRadius: 18,
@@ -1465,20 +1409,6 @@ const styles = StyleSheet.create({
   allRuns: { fontFamily: FONTS.sansBold, fontSize: 12 },
   runningRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 },
   runningText: { fontSize: 13, color: T.muted, fontFamily: FONTS.mono, lineHeight: 20 },
-  runNote: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted, lineHeight: 19 },
-  stdinInput: {
-    minHeight: 84,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: EDITOR.border,
-    backgroundColor: EDITOR.bg,
-    color: EDITOR.text,
-    fontFamily: FONTS.mono,
-    fontSize: 12.5,
-    lineHeight: 20,
-    padding: 12,
-    textAlignVertical: 'top',
-  },
   verdictPill: { paddingVertical: 3, paddingHorizontal: 9, borderRadius: 6 },
   verdictPillText: {
     fontFamily: FONTS.monoBold,

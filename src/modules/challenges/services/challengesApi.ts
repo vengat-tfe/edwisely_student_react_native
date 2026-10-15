@@ -19,7 +19,6 @@ import { ApiError, api } from '@core/api';
 import { logger } from '@core/utils';
 
 import type {
-  AllowedLanguageDTO,
   ChallengeEnvelope,
   ChallengeType,
   CodingCardVM,
@@ -349,43 +348,31 @@ const mapPast = (p: PastQuestionDTO): PastQuestionVM => {
 };
 
 // ── coding detail ───────────────────────────────────────────────────────────
-/** Judge0 compiler id → CodeMirror grammar. The detail endpoint only ever offers
- *  these four (handoff §5.5); anything else highlights as plain text-ish C. */
-const CM_BY_COMPILER: Record<number, CodeMirrorLanguage> = {
-  10: 'java',
-  11: 'c',
-  44: 'cpp',
-  116: 'python',
-};
-
 /**
- * Keep ONLY the compilers judge0 can actually run. §5.5 says the endpoint already
- * filters to these, but the web reference client re-filters on its own (its language
- * map holds exactly these ids) rather than trusting that — and an id judge0 can't run
- * is the kind of thing that gets accepted with a 202 and then never produces a result.
- * Dropping one is logged, because it means the endpoint sent something unexpected.
+ * The four languages judge0 runs, keyed by the detail payload's `language_id`.
+ *
+ * `name` is the CANONICAL label, used INSTEAD of the payload's `language_name`: the web
+ * client labels its chips from the id the same way, so a payload that calls 44 "C" (or
+ * "C++14 [GCC]") can't make the two platforms disagree about what a challenge offers.
+ *
+ * `slug` is what the submit body's `language` field takes — the numeric `compiler_id`
+ * was dropped from that contract (see the note on Judge0SubmitBody).
  */
-const judge0Languages = (langs: CodingLangVM[]): CodingLangVM[] => {
-  const ok = langs.filter((l) => CM_BY_COMPILER[l.id] !== undefined);
-  const dropped = langs.filter((l) => CM_BY_COMPILER[l.id] === undefined);
-  if (dropped.length > 0) {
-    logger.warn(
-      `[challenges:coding] dropped ${dropped.length} non-judge0 language(s): ` +
-        dropped.map((l) => `${l.name}#${l.id}`).join(', '),
-    );
-  }
-  return ok;
+const JUDGE0_LANGS: Record<number, { name: string; slug: string; cm: CodeMirrorLanguage }> = {
+  10: { name: 'Java', slug: 'java', cm: 'java' },
+  11: { name: 'C', slug: 'c', cm: 'c' },
+  44: { name: 'C++', slug: 'cpp', cm: 'cpp' },
+  116: { name: 'Python', slug: 'python', cm: 'python' },
 };
 
-const cmFor = (lang: AllowedLanguageDTO): CodeMirrorLanguage => {
-  const byId = CM_BY_COMPILER[lang?.language_id ?? -1];
-  if (byId) return byId;
-  const n = (lang?.language_name ?? '').toLowerCase();
-  if (n.includes('python')) return 'python';
-  if (n.includes('java')) return 'java';
-  if (n.includes('c++') || n.includes('cpp')) return 'cpp';
-  if (n.includes('javascript')) return 'javascript';
-  return 'c';
+/** A stored submission names its language rather than carrying its id on some payloads. */
+const ID_BY_SUBMISSION_LANG: Record<string, number> = {
+  java: 10,
+  c: 11,
+  'c++': 44,
+  cpp: 44,
+  python: 116,
+  'python 3': 116,
 };
 
 /** `examples` may arrive as objects (either key spelling) or as one prose string. */
@@ -434,7 +421,11 @@ const mapSubmission = (s: CodingSubmissionDTO | null | undefined): CodingSubmiss
     error: t?.error_message || null,
   }));
   const passed = tests.filter((t) => t.passed).length;
+  const named = (s.language ?? s.language_name ?? '').trim().toLowerCase();
   return {
+    // Prefer the explicit id; fall back to naming it (payloads carry either), so
+    // re-opening preselects the language the student actually submitted in.
+    compilerId: s.compiler_id ?? s.language_id ?? ID_BY_SUBMISSION_LANG[named] ?? null,
     verdict: verdictOf(s.status_code, s.status_name ?? s.status),
     statusCode: s.status_code ?? 0,
     score: Math.round(s.score ?? 0),
@@ -452,14 +443,21 @@ const mapSubmission = (s: CodingSubmissionDTO | null | undefined): CodingSubmiss
 };
 
 const mapCodingDetail = (d: CodingDetailDTO): CodingDetailVM => {
-  const langs = (d?.allowed_languages ?? []).map(
-    (l): CodingLangVM => ({
-      id: l?.language_id ?? 0,
-      name: l?.language_name ?? '',
-      boilerplate: l?.boiler_plate ?? '',
-      cm: cmFor(l),
-    }),
-  );
+  // Unknown ids are dropped: judge0 can't run them, and offering one yields a
+  // submission that is accepted and then never grades.
+  const langs = (d?.allowed_languages ?? []).flatMap((l): CodingLangVM[] => {
+    const known = JUDGE0_LANGS[l?.language_id ?? -1];
+    if (!known) return [];
+    return [
+      {
+        id: l.language_id,
+        name: known.name,
+        slug: known.slug,
+        boilerplate: l?.boiler_plate ?? '',
+        cm: known.cm,
+      },
+    ];
+  });
   const breadcrumb = Array.isArray(d?.topics_breadcrumb)
     ? d.topics_breadcrumb.filter(Boolean).join(' · ')
     : (d?.topics_breadcrumb ?? '');
@@ -478,7 +476,7 @@ const mapCodingDetail = (d: CodingDetailDTO): CodingDetailVM => {
     testCasesCount: d?.test_cases_count ?? (d?.test_cases_data ?? []).length,
     examples: mapExamples(d?.examples),
     constraints: mapConstraints(d?.constraints),
-    languages: judge0Languages(langs),
+    languages: langs,
     tests: (d?.test_cases_data ?? []).map((t, i) => ({
       no: t?.no ?? i + 1,
       in: String(t?.input ?? '').trim(),
@@ -501,7 +499,7 @@ export const mapJudge0Result = (r: Judge0ResultDTO): Judge0ResultVM => {
   const passed = tests.filter((t) => t.passed).length;
   return {
     ticketId: r?.ticket_id ?? '',
-    submissionType: r?.submission_type === 1 ? 1 : 3,
+    submissionType: r?.submission_type === 3 ? 3 : 2,
     statusCode: r?.status_code ?? 0,
     verdict: verdictOf(r?.status_code, r?.status_name),
     score: Math.round(r?.score ?? 0),
@@ -643,9 +641,8 @@ export const challengesApi = {
     // DIAGNOSTIC: the exact payload, so it can be diffed against the web client's.
     logger.info(
       `[judge0:req] coding_challenge_id=${body.coding_challenge_id} ` +
-        `compiler_id=${body.compiler_id} submission_type=${body.submission_type} ` +
+        `language=${body.language} submission_type=${body.submission_type} ` +
         `time_spent=${JSON.stringify(body.time_spent)} ` +
-        `input_data=${JSON.stringify(body.input_data)} ` +
         `source.len=${body.source?.length ?? 0}`,
     );
     const envelope = await api.post<{ status?: string; message?: string; data?: Judge0TicketDTO }>(

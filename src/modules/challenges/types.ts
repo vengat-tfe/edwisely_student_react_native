@@ -338,19 +338,26 @@ export interface CodingDetailDTO {
   submission?: CodingSubmissionDTO | null;
 }
 
-// ── Judge0 execution (handoff §3) ──────────────────────────────────────────
-/** 1 = Run with custom input (ungraded, unlimited) · 3 = Submit (graded, ONCE). */
-export type Judge0SubmissionType = 1 | 3;
+// ── Judge0 execution ───────────────────────────────────────────────────────
+// ⚠️ The submit contract CHANGED after CHALLENGES_MOBILE_HANDOFF.md was written
+// (confirmed 2026-10-15 against the redeployed web client, which is the reference):
+//   • `compiler_id: 44` (int)  →  `language: 'cpp'` (slug string)
+//   • Run was `submission_type: 1` ("run with custom input")  →  now `2`, which runs
+//     against the VISIBLE test cases and returns `test_results`. Type 1 is rejected:
+//     "submission_type must be 2(run) or 3(submit)".
+//   • `input_data` is no longer sent for challenges at all.
+// The doc still describes the old shape — trust this, it matches the live client.
+/** 2 = Run against the visible test cases (ungraded, unlimited) · 3 = Submit (graded, ONCE). */
+export type Judge0SubmissionType = 2 | 3;
 
 export interface Judge0SubmitBody {
   coding_challenge_id: number;
-  compiler_id: number;
+  /** Language SLUG — 'java' | 'c' | 'cpp' | 'python'. Replaced the numeric compiler_id. */
+  language: string;
   source: string;
   submission_type: Judge0SubmissionType;
   /** Seconds, 0–54000. Only counted on a type 3 submit. */
   time_spent?: number;
-  /** Custom stdin — type 1 only. */
-  input_data?: string;
 }
 
 /** 202 body `data`. */
@@ -540,9 +547,14 @@ export interface LeaderPageVM {
 }
 
 export interface CodingLangVM {
-  /** `language_id` — sent as `compiler_id`. */
+  /** `language_id` from the detail payload — identifies the language locally. */
   id: number;
+  /** CANONICAL label ("C++", "Python"), derived from the id rather than the payload's
+   *  `language_name`. Web labels its chips the same way, so a mislabelled
+   *  `language_name` can't make the two platforms disagree. */
   name: string;
+  /** What the submit body's `language` field takes ('cpp', 'python', …). */
+  slug: string;
   boilerplate: string;
   /** Which CodeMirror grammar to highlight with. */
   cm: CodeMirrorLanguage;
@@ -556,6 +568,9 @@ export interface CodingTestResultVM {
 }
 
 export interface CodingSubmissionVM {
+  /** Which language this was submitted in, so re-opening selects it rather than
+   *  defaulting to the first chip. Null when the payload names neither. */
+  compilerId: number | null;
   verdict: string;
   statusCode: number;
   score: number; // % passed
