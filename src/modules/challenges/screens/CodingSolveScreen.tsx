@@ -51,6 +51,7 @@ import { ensureOnline, showAlert, showToast } from '@core/utils';
 
 import { Celebration, Chip, PageHeader, PrimaryButton } from '../components';
 import { execMeta } from '../format';
+import { hasHtml } from '../html';
 import { useCodingDetail, useInvalidateAfterCodingSubmit } from '../hooks/useChallenges';
 import { Icon } from '../Icons';
 import { serverMessage } from '../services/challengesApi';
@@ -93,9 +94,6 @@ const RICH_COLORS = {
   line: T.line,
   surfaceAlt: T.surfaceAlt,
 };
-
-/** Faculty-authored text may be plain or HTML. Only the HTML path pays for RichHtml. */
-const looksLikeHtml = (s: string): boolean => /<\/?[a-z][\s\S]*>/i.test(s);
 
 /** One row in the attempts sheet. Unifies the stored graded submission (from the detail
  *  payload) with this session's runs/submit, which arrive as judge0 results. */
@@ -183,7 +181,7 @@ const ProblemBody = ({
       <Text style={styles.sectionLabel}>PROBLEM STATEMENT</Text>
       {/* Faculty HTML renders on the NATIVE RichHtml path — never a WebView (CLAUDE.md:
           only LaTeX earns a WebView, and a problem statement is plain rich text). */}
-      {looksLikeHtml(d.description) ? (
+      {hasHtml(d.description) ? (
         <RichHtml
           html={d.description}
           fonts={RICH_FONTS}
@@ -274,7 +272,18 @@ const ProblemBody = ({
               { backgroundColor: `${tone.solid}0A`, borderColor: `${tone.solid}33` },
             ]}
           >
-            <Text style={styles.hintText}>{d.hint}</Text>
+            {/* The hint is faculty-authored like the statement, so it gets the same
+                native rich-text path rather than printing its tags. */}
+            {hasHtml(d.hint) ? (
+              <RichHtml
+                html={d.hint}
+                fonts={RICH_FONTS}
+                colors={RICH_COLORS}
+                textStyle={styles.hintText}
+              />
+            ) : (
+              <Text style={styles.hintText}>{d.hint}</Text>
+            )}
           </View>
         ) : null}
       </View>
@@ -354,9 +363,20 @@ export const CodingSolveScreen = (): JSX.Element => {
   const startedAt = useRef(Date.now());
   const seq = useRef(0);
 
-  // Seed the language + boilerplate once the detail lands. A language switch replaces the
-  // document ONLY while it's still untouched boilerplate, so a switch never eats real work.
-  const boilerplateRef = useRef('');
+  /**
+   * One draft per language, keyed by `language_id`.
+   *
+   * Switching language must NOT carry the code across: C source in a Python editor is
+   * never what the student wants. Instead the outgoing language's text is stashed here
+   * and the incoming language's own draft is restored (falling back to its boilerplate),
+   * so each language keeps whatever was last typed in it. Same model as the web client.
+   *
+   * A ref, not state: the editor already owns the live document and a draft write must
+   * not cost a render.
+   */
+  const draftsRef = useRef<Record<number, string>>({});
+
+  // Seeds the language + document once the detail lands.
   useEffect(() => {
     if (!detail || lang) return;
     // Start on the language the SUBMISSION used, not simply the first chip — otherwise
@@ -368,30 +388,41 @@ export const CodingSolveScreen = (): JSX.Element => {
       detail.languages[0] ??
       null;
     setLang(first);
-    // A previous graded submission's source beats the boilerplate — that's what the
-    // student last wrote, and after a submit the editor is read-only anyway.
-    const seedCode = detail.submission?.code || first?.boilerplate || '';
-    boilerplateRef.current = first?.boilerplate ?? '';
+    // Server-side drafts, when the payload carries them, seed the per-language map so a
+    // student returning to the challenge finds each language as they left it.
+    draftsRef.current = { ...detail.drafts };
+    // A previous graded submission's source beats everything — that's what the student
+    // last wrote, and after a submit the editor is read-only anyway. Then this
+    // language's own draft, then its boilerplate.
+    const seedCode =
+      detail.submission?.code ||
+      (first ? draftsRef.current[first.id] : undefined) ||
+      first?.boilerplate ||
+      '';
     liveCode.current = seedCode;
     hasCodeRef.current = seedCode.trim().length > 0;
     setHasCode(hasCodeRef.current);
   }, [detail, lang]);
 
   const pickLang = (next: CodingLangVM): void => {
-    const untouched = liveCode.current.trim() === boilerplateRef.current.trim();
+    if (!lang || next.id === lang.id || locked) return;
+    // Stash what's on screen under the language being LEFT, then restore the one being
+    // entered — its own draft if it has one, otherwise its boilerplate. Switching away
+    // and back therefore returns the student to exactly what they had typed.
+    draftsRef.current[lang.id] = liveCode.current;
+    const restored = draftsRef.current[next.id] ?? next.boilerplate;
     setLang(next);
-    if (untouched) {
-      boilerplateRef.current = next.boilerplate;
-      liveCode.current = next.boilerplate;
-      cmRef.current?.setValue(next.boilerplate);
-      hasCodeRef.current = next.boilerplate.trim().length > 0;
-      setHasCode(hasCodeRef.current);
-    }
+    liveCode.current = restored;
+    cmRef.current?.setValue(restored);
+    hasCodeRef.current = restored.trim().length > 0;
+    setHasCode(hasCodeRef.current);
   };
 
   const resetCode = (): void => {
     const b = lang?.boilerplate ?? '';
-    boilerplateRef.current = b;
+    // Reset clears THIS language's draft too, otherwise switching away and back would
+    // resurrect the code the student just discarded.
+    if (lang) delete draftsRef.current[lang.id];
     liveCode.current = b;
     cmRef.current?.setValue(b);
     hasCodeRef.current = b.trim().length > 0;
@@ -399,6 +430,7 @@ export const CodingSolveScreen = (): JSX.Element => {
   };
 
   const loadCode = (code: string): void => {
+    if (lang) draftsRef.current[lang.id] = code;
     liveCode.current = code;
     cmRef.current?.setValue(code);
     hasCodeRef.current = code.trim().length > 0;

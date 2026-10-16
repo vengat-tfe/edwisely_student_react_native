@@ -315,6 +315,13 @@ export interface CodingSubmissionDTO {
   test_cases?: CodingSubmissionTestCaseDTO[];
 }
 
+/** A per-language draft the backend kept from an earlier visit. */
+export interface CodingSavedCodeDTO {
+  compiler_id?: number;
+  language_id?: number;
+  code?: string;
+}
+
 export interface CodingDetailDTO {
   cchs_id: number;
   question_id?: number;
@@ -336,6 +343,8 @@ export interface CodingDetailDTO {
   allowed_languages?: AllowedLanguageDTO[];
   test_cases_data?: CodingTestCaseDTO[];
   submission?: CodingSubmissionDTO | null;
+  /** Drafts per language, kept server-side between visits. */
+  saved_code?: CodingSavedCodeDTO[];
 }
 
 // ── Judge0 execution ───────────────────────────────────────────────────────
@@ -606,6 +615,9 @@ export interface CodingDetailVM {
   languages: CodingLangVM[];
   tests: { no: number; in: string; exp: string }[];
   submission: CodingSubmissionVM | null;
+  /** `language_id` → previously saved source, for languages this challenge offers.
+   *  Empty when the payload carries none; the editor then falls back to boilerplate. */
+  drafts: Record<number, string>;
 }
 
 /** A terminal Judge0 result, mapped. Covers both a Run (type 1) and a Submit (type 3). */

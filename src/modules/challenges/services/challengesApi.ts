@@ -18,6 +18,8 @@
 import { ApiError, api } from '@core/api';
 import { logger } from '@core/utils';
 
+import { decodeEntities, htmlToOneLine, htmlToPlain } from '../html';
+
 import type {
   ChallengeEnvelope,
   ChallengeType,
@@ -223,9 +225,9 @@ const mapHome = (d: HomeDataDTO, requested: ChallengeType): HomeVM => {
     coding: coding
       ? ({
           id: coding.id ?? 0,
-          title: coding.title || coding.topic || 'This week’s problem',
+          title: htmlToOneLine(coding.title || coding.topic || '') || 'This week’s problem',
           // `||` (not `??`) so an empty-string topic falls back to the title.
-          topic: coding.topic || coding.category_name || coding.title || '',
+          topic: htmlToOneLine(coding.topic || coding.category_name || coding.title || ''),
           xp: coding.xp ?? coding.points ?? 20,
           streak: coding.current_streak ?? streak,
           isAttempted: flag(coding.is_attempted),
@@ -331,8 +333,13 @@ const mapPast = (p: PastQuestionDTO): PastQuestionVM => {
     id: `${coding ? 'c' : 'q'}${String(p?.id ?? '')}-${p?.date ?? ''}`,
     date: p?.date ?? '',
     kind: coding ? 'coding' : 'aptitude',
-    topic: p?.topic ?? '',
-    question: { value: p?.name ?? '', image: p?.question_image || undefined },
+    topic: htmlToOneLine(p?.topic ?? ''),
+    // A coding entry's name is faculty HTML; an aptitude one is LaTeX that the math
+    // renderer handles, so only flatten the coding side.
+    question: {
+      value: coding ? htmlToPlain(p?.name ?? '') : (p?.name ?? ''),
+      image: p?.question_image || undefined,
+    },
     options: opts.length > 0 ? opts.map(toMath) : null,
     yourAns: toIndex(p?.selected_answer ?? null, opts),
     correct: toIndex(p?.correct_answer ?? null, opts),
@@ -464,25 +471,44 @@ const mapCodingDetail = (d: CodingDetailDTO): CodingDetailVM => {
   return {
     id: d?.cchs_id ?? 0,
     questionId: d?.question_id ?? 0,
-    title: d?.title ?? '',
-    topic: breadcrumb || d?.category_name || '',
-    description: d?.description ?? '',
+    // Titles/breadcrumbs render in one-line Text — flatten any markup to plain text.
+    title: htmlToOneLine(d?.title ?? ''),
+    topic: htmlToOneLine(breadcrumb || d?.category_name || ''),
+    // Statement + hint keep their markup; the screen renders them with RichHtml. Only
+    // entities are decoded here, so entity-ENCODED markup (`&lt;p&gt;…`) becomes real
+    // markup instead of visible tag soup.
+    description: decodeEntities(d?.description ?? ''),
     difficulty: d?.difficulty_level_text || difficultyOf(d?.difficulty ?? 1),
-    hint: d?.hint ? d.hint : null,
+    hint: d?.hint ? decodeEntities(d.hint) : null,
     daysLeft: typeof d?.days_left === 'number' ? d.days_left : null,
     xp: d?.xp ?? 20,
     isAttempted: flag(d?.is_attempted),
     participants: d?.participants ?? 0,
     testCasesCount: d?.test_cases_count ?? (d?.test_cases_data ?? []).length,
-    examples: mapExamples(d?.examples),
-    constraints: mapConstraints(d?.constraints),
+    // Examples/constraints/test cases are code-ish values shown in monospace rows:
+    // flatten rather than render, so `&lt;` reads as `<` and a stray tag can't leak.
+    examples: mapExamples(d?.examples).map((e) => ({
+      in: htmlToPlain(e.in),
+      out: htmlToPlain(e.out),
+      note: htmlToPlain(e.note),
+    })),
+    constraints: mapConstraints(d?.constraints).map(htmlToPlain),
     languages: langs,
     tests: (d?.test_cases_data ?? []).map((t, i) => ({
       no: t?.no ?? i + 1,
-      in: String(t?.input ?? '').trim(),
-      exp: String(t?.expected ?? t?.output ?? '').trim(),
+      in: htmlToPlain(String(t?.input ?? '')),
+      exp: htmlToPlain(String(t?.expected ?? t?.output ?? '')),
     })),
     submission: mapSubmission(d?.submission),
+    // Keyed by language_id, and only for languages this challenge still offers — a
+    // draft for a language that's no longer selectable is unreachable.
+    drafts: (d?.saved_code ?? []).reduce<Record<number, string>>((acc, sc) => {
+      const id = sc?.compiler_id ?? sc?.language_id;
+      if (id != null && typeof sc?.code === 'string' && langs.some((l) => l.id === id)) {
+        acc[id] = sc.code;
+      }
+      return acc;
+    }, {}),
   };
 };
 
