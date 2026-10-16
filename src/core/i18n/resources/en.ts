@@ -90,6 +90,7 @@ export const en = {
     languages: 'Languages',
     attempts: 'Attempts',
     attemptsUsed: 'Attempts used',
+    attempt: 'Attempt',
     pts: 'pts',
     codingTest: 'Coding Test',
     instructionsSubtitle: 'Instructions',
