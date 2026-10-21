@@ -479,16 +479,6 @@ export const HomeScreen = (): JSX.Element => {
     action?: string,
     item?: FacultyItem,
   ): void => {
-    // Video Assessment (36) — no in-app flow; it's web-only. Any tap shows an OK dialog pointing
-    // the student to the web app, matching the Activity Wall + Course Detail behaviour.
-    if (featureId === 36) {
-      showAlert(
-        'Video Assessments can only be completed on the web app. Please use the web app to attempt and submit this assessment.',
-        undefined,
-        'Video Assessment',
-      );
-      return;
-    }
     // Non-actionable states (backend button_phase was null → these labels): don't navigate into
     // the flow — e.g. an already-Submitted test must NOT re-open the answering screen, and a
     // missed activity has no results to view. Just toast.

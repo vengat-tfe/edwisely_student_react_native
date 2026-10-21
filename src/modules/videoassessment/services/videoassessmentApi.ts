@@ -195,6 +195,7 @@ const ASSESSMENT: Assessment = {
     'Keep your face centred and well-lit, and speak in English throughout.',
     'The session is monitored — tab switches, focus loss and network drops are logged.',
   ],
+  description: 'Answer each ethics scenario on camera, explaining your reasoning clearly.',
   questions: QUESTIONS,
 };
 

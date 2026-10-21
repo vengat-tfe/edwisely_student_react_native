@@ -85,7 +85,10 @@ export interface Assessment {
   minRecordSec: number;
   /** Max takes per question. */
   maxAttempts: number;
+  /** Generic "How this works" steps (fixed set — the API has no such list). */
   instructions: string[];
+  /** Faculty-authored description; shown in its own "Description" card (empty ⇒ hidden). */
+  description: string;
   questions: Question[];
   /** event_code → proctoring_event_id (from getTest.proctoring_events), for recordProctorAction.
    *  Absent in fake data / results. */

@@ -2,19 +2,43 @@
 // monitored-session warning + agree checkbox + sticky CTA. 1:1 with the prototype's
 // Instructions().
 import { useEffect, useRef, useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { ScrollView, Text, useWindowDimensions, View } from 'react-native';
 import Svg, { Polygon } from 'react-native-svg';
 
-import { Touchable } from '@core/components';
+import { RichHtml, Touchable, type RichHtmlColors, type RichHtmlFonts } from '@core/components';
 
 import { videoassessmentRemote } from '../services/videoassessmentRemote';
-import { C, F } from '../theme';
+import { C, F, lh } from '../theme';
 import type { Assessment } from '../types';
 import { Icon, type IconName } from './Icon';
 import { vs } from './styles';
 import { GradientFill } from './ui';
 
 type FaceStatus = 'checking' | 'registered' | 'unregistered';
+
+// Faculty description is HTML (rich-text editor output), so render it through the shared native
+// RichHtml (react-native-render-html) rather than raw <Text>. Plain HTML only — descriptions
+// don't carry LaTeX, and this module has no math/WebView path (see CLAUDE.md rich-content rules).
+const DESC_FONTS: RichHtmlFonts = {
+  sans: F.sans400,
+  bold: F.sans700,
+  italic: F.serifItalic,
+  mono: F.mono400,
+  monoBold: F.mono700,
+};
+const DESC_COLORS: RichHtmlColors = {
+  ink: C.ink,
+  muted: C.muted,
+  primary: C.primary,
+  line: C.line,
+  surfaceAlt: C.surfaceAlt,
+};
+const DESC_TEXT_STYLE = {
+  fontFamily: F.sans400,
+  fontSize: 12.5,
+  color: C.muted,
+  lineHeight: lh(12.5, 1.5),
+} as const;
 
 /** getFacialFeatures — was called nowhere in the app before; this is its first real UI use.
  *  Purely informational: nothing here blocks starting the test, since enrollment
@@ -121,6 +145,9 @@ export const Instructions = ({
 }: Props): JSX.Element => {
   const n = a.questions.length;
   const scrollRef = useRef<ScrollView>(null);
+  // Description HTML wraps inside the padded card: screen pad (16×2) + card pad (14×2) = 60.
+  const { width } = useWindowDimensions();
+  const descWidth = width - 60;
   const toggle = (): void => {
     onToggleAgree();
     // Prototype scrolls to the CTA when the box is ticked.
@@ -171,6 +198,28 @@ export const Instructions = ({
           </View>
 
           <FaceRegistrationBadge testId={testId} />
+
+          {/* Faculty-authored description — its own section, hidden when blank (mirrors the
+              objective/adaptive intro's "Description" card). */}
+          {a.description ? (
+            <>
+              <View style={vs.insHead}>
+                <Text style={vs.insHeadH2}>Description</Text>
+                <Text style={vs.insHeadEb}>· from your faculty</Text>
+              </View>
+              <View style={vs.insCard}>
+                <RichHtml
+                  html={a.description}
+                  fonts={DESC_FONTS}
+                  colors={DESC_COLORS}
+                  textStyle={DESC_TEXT_STYLE}
+                  contentWidth={descWidth}
+                  compact
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </>
+          ) : null}
 
           <View style={vs.insHead}>
             <Text style={vs.insHeadH2}>How this works</Text>

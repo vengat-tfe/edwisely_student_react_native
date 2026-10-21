@@ -75,6 +75,18 @@ const takeQuestion = (q: RawTestQuestion): Question => {
   };
 };
 
+// The getTest API has no "how it works" list (only a faculty description + per-question
+// instructions), so show a fixed generic set — same approach objective/adaptive intros take
+// (IntroScreen's OBJ_INSTRUCTIONS / ADP_INSTRUCTIONS). Number/duration-agnostic: the real
+// prep/takes/marks are shown in the stat grid, so don't hard-code them here. The faculty
+// description is kept separately (Assessment.description) and shown in its own card.
+const VIDEO_INSTRUCTIONS = [
+  'Each question asks for a spoken answer that you record on camera.',
+  'You get a short preparation time before recording starts for each question.',
+  'You can re-record up to the allowed number of takes per question before moving on.',
+  'Keep your face clearly visible and centred in the frame throughout the recording.',
+];
+
 export const assessmentFromTest = (t: GetTestResponse): Assessment => {
   const sortedQuestions = [...t.questions].sort((a, b) => a.order - b.order);
   // resume_test → land directly on the first not-yet-attempted question (skipping
@@ -100,7 +112,8 @@ export const assessmentFromTest = (t: GetTestResponse): Assessment => {
     maxRecordSec: Math.max(0, ...t.questions.map((q) => q.max_duration ?? 0)),
     minRecordSec: Math.min(...t.questions.map((q) => q.min_duration ?? 0).filter((n) => n > 0), 0),
     maxAttempts: t.max_attempts_per_question,
-    instructions: t.description ? [t.description] : [], // ⚠ API has no "how it works" list
+    instructions: VIDEO_INSTRUCTIONS, // generic "how it works" — API has no such list
+    description: t.description ?? '', // faculty description — shown in its own card
     questions: sortedQuestions.map(takeQuestion),
     proctoringEvents: Object.fromEntries(
       (t.proctoring_events ?? []).map((e) => [e.event_code, e.id]),
@@ -201,7 +214,8 @@ export const assessmentFromResults = (r: StudentAssessmentResults): Assessment =
     maxRecordSec: 0,
     minRecordSec: 0,
     maxAttempts: 0,
-    instructions: [],
+    instructions: [], // results view doesn't show the intro instructions
+    description: '',
     questions: r.questions.map(resultQuestion),
   };
 };

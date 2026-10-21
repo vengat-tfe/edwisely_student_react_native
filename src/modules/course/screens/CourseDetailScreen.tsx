@@ -583,16 +583,6 @@ export const CourseDetailScreen = (): JSX.Element => {
   // Open a task in its own flow — transcribed from the Activity Wall's onAction so
   // both surfaces route identically (origin 'course' returns here after submit).
   const onTaskAction = (a: FacultyItem): void => {
-    // Video Assessment (36) — no in-app flow; it's web-only. Any tap shows an OK dialog pointing
-    // the student to the web app, matching the Activity Wall + Home behaviour.
-    if (a.featureId === 36) {
-      showAlert(
-        'Video Assessments can only be completed on the web app. Please use the web app to attempt and submit this assessment.',
-        undefined,
-        'Video Assessment',
-      );
-      return;
-    }
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
     const chip = taskChip(a);
     // Graded tasks route to their results even when button_phase is absent (SGC-43).
@@ -620,6 +610,16 @@ export const CourseDetailScreen = (): JSX.Element => {
       (a.buttonPhase === 'view_results' || Boolean(a.resultsReleased && a.submitted));
     const parent = navigation.getParent() as RootNav;
     if (viewResults) void markSeenResults(a.activityId, a.featureId).catch(() => {});
+    if (a.featureId === 36) {
+      // Video assessment — the activity_id IS the test_id (getTest?test_id=). View Result → the
+      // results screens; start/resume → the take flow (landing → system check → record).
+      // Mirrors the Activity Wall + Home deep links.
+      parent?.navigate('videoassessment', {
+        screen: viewResults ? 'VideoAssessmentResults' : 'VideoAssessmentFlow',
+        params: { testId: a.activityId },
+      });
+      return;
+    }
     if (a.featureId === 2 || a.featureId === 10) {
       // Live Interactive Teaching (2 = live lesson/assessment, 10 = live survey). A completed
       // assessment (feature 2) with view_results deep-links straight to the standalone results
