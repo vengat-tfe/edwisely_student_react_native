@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import type { ViolationType } from 'react-native-exam-guard';
 
 import { api } from '@core/api';
@@ -228,11 +229,12 @@ const VIOLATION_PROCTOR_BASE: Record<ViolationType, CodingProctorReport | null> 
   // to pair the second one with, so the log records that it happened, not for how long.
   EXTERNAL_DISPLAY_DETECTED: stateReport('multiMonitorDetected'),
   WIFI_DISABLED_DURING_EXAM: stateReport('networkDisconnected'),
-  // Kiosk lockdown dropped mid-test (unpinned / Device Admin revoked / Guided Access ended).
-  // The catalog carries a code seeded specifically for this (id 23) — more precise than the
-  // `fullscreenExited` the web would use, and it tells faculty the lock was defeated rather
-  // than merely that the app lost focus.
-  KIOSK_DISABLED: report('guidedAccessExited'),
+  // Kiosk lockdown dropped mid-test (unpinned / Device Admin revoked / Guided Access ended) —
+  // the ONLY real "left full screen" on mobile. Same split as the Subjective exam: iOS has its
+  // own catalog code for Guided Access; Android's screen pinning has none, so it goes up as
+  // warningIssued with the detection named in extra_details (it used to be labelled "Guided
+  // Access exited" on Android too).
+  KIOSK_DISABLED: Platform.OS === 'ios' ? report('guidedAccessExited') : warn('KIOSK_DISABLED'),
   // ── device integrity / environment (no dedicated catalog code → warningIssued) ──
   AI_CLIPBOARD_CONTENT: warn('AI_CLIPBOARD_CONTENT'),
   SUSPICIOUS_APP_FOREGROUND: warn('SUSPICIOUS_APP_FOREGROUND'),
@@ -276,10 +278,25 @@ export const PROCTOR_MONITORING_STARTED = report('monitoringStarted');
 export const PROCTOR_FULLSCREEN_ENTERED = report('fullscreenEntered');
 export const PROCTOR_FULLSCREEN_EXITED = report('fullscreenExited');
 export const PROCTOR_WINDOW_FOCUSED = report('windowFocused');
+/** The student left the app (Home / recent apps / another app) — one per away period. */
+export const PROCTOR_TAB_HIDDEN = report('tabHidden');
 export const PROCTOR_WINDOW_BLURRED = report('windowBlurred');
 export const PROCTOR_AUTO_SUBMIT = report('autoSubmitTriggered');
 /** A paste the editor blocked (long-press Paste, the keyboard clipboard strip, drag-drop). */
 export const PROCTOR_PASTE_ATTEMPTED = report('pasteAttempted');
+
+/**
+ * A getTestDetails timestamp → epoch ms. ISO strings (with a zone) parse as-is; the bare
+ * "YYYY-MM-DD HH:MM:SS" form is IST wall clock, which Hermes can't parse at all — so it is read
+ * explicitly as +05:30. Null when absent or unparseable.
+ */
+export const parseServerTime = (raw?: string | null): number | null => {
+  if (!raw) return null;
+  const s = raw.trim();
+  const hasZone = /[zZ]|[+-]\d{2}:?\d{2}$/.test(s);
+  const ms = new Date(hasZone ? s : `${s.replace(' ', 'T')}+05:30`).getTime();
+  return Number.isNaN(ms) ? null : ms;
+};
 
 function parseProctoringConfig(
   raw: TestDetailsData['proctoring_config'],
@@ -612,6 +629,12 @@ export const codingAssessmentApi = {
           ? Math.max(0, details.max_attempts - (details.attempts_used ?? 0))
           : undefined),
       collegeSubjectMappingId: details?.college_subject_mapping_id,
+      startTime: details?.start_time,
+      endTime: details?.doe,
+      serverOffsetMs: (() => {
+        const server = parseServerTime(details?.server_time);
+        return server == null ? undefined : server - Date.now();
+      })(),
       alreadyStarted,
       remainingTimeSecs: details?.remaining_time_seconds,
       proctoringConfig,
@@ -645,10 +668,18 @@ export const codingAssessmentApi = {
       `/codingAssessment/getTestProblems?test_id=${id}`,
     );
     const data = env.data;
-    if (data?.status && data.status !== '200') {
-      throw new Error(data.message ?? 'Failed to load problems');
+    // The coding API sends `status` as a STRING in the body ("404" on a test that isn't open),
+    // which the shared client treats as success — so check the envelope here. It used to check
+    // only the inner object, so a refusal came back as an empty problem list and the test screen
+    // opened on "Not found".
+    if (String(env.status ?? '200') !== '200' || (data?.status && data.status !== '200')) {
+      throw new Error(env.message || data?.message || 'This test can’t be opened right now.');
     }
-    return parseProblems(data?.problems ?? []);
+    const problems = parseProblems(data?.problems ?? []);
+    if (problems.length === 0) {
+      throw new Error('This test has no problems available yet. Please try again later.');
+    }
+    return problems;
   },
 
   // API 3: fire-and-forget activity tracking (multipart/form-data)
@@ -974,7 +1005,9 @@ export async function getAssessmentResult(testId: string): Promise<AssessmentRes
     problems: problems.map((p) => ({
       id: p.id,
       number: p.number,
-      title: p.title,
+      // Titles can arrive as HTML (a title taken from an authored prompt is "<p>…</p>") —
+      // shown as one plain line.
+      title: htmlToText(p.title ?? '').replace(/\s+/g, ' '),
       difficulty: p.difficulty,
       topics: p.topics,
       marksScored: p.marks_scored ?? 0,
@@ -1060,7 +1093,7 @@ export async function getAssessmentProblemResult(
     problem: {
       id: d.problem.id,
       number: d.problem.number,
-      title: d.problem.title,
+      title: htmlToText(d.problem.title ?? '').replace(/\s+/g, ' '),
       difficulty: d.problem.difficulty,
       topics: d.problem.topics,
       marksScored: d.problem.marks_scored,
@@ -1077,7 +1110,9 @@ export async function getAssessmentProblemResult(
       totalTimeTakenMs: d.result.total_timetaken,
       totalMarks: d.result.total_marks,
     },
-    body: d.body,
+    // The statement is authored HTML — converted the same way the test screen shows it, so the
+    // result's Problem tab no longer prints raw "<p>" tags.
+    body: htmlToText(d.body ?? ''),
     examples: d.examples.map((e) => ({
       in: e.in ?? e.input ?? '',
       out: e.out ?? e.output ?? '',

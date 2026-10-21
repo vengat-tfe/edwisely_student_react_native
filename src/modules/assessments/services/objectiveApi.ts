@@ -514,8 +514,14 @@ export const objectiveApi = {
     }),
 
   /** Final submission — POST /submitObjectiveTest on the same host as details/questions
-   *  (replaces the old /testsubmission gateway, which errored). Body unchanged: device
-   *  fields + `device: 2` per answer; timetaken stays the JSON-string `[[start,end,secs]]`. */
+   *  (replaces the old /testsubmission gateway, which errored). Device fields + `device: 2`
+   *  per answer.
+   *
+   *  ⚠️ The server SUMS `total_timetaken`, so every answer here carries only its UNREPORTED
+   *  time (see ObjAnswerPayload) — normally 0, because the screen saves the current question
+   *  immediately before submitting. Web sends just the one question it submits from; we still
+   *  re-send every answered question so an answer whose mid-test save failed is recovered, and
+   *  those extra entries now add 0 seconds instead of re-adding the running total. */
   submitTest: (input: {
     questionnaireId: number;
     submissionType: number; // 1 timer · 2 interruption · 3 manual · 4 tab-switch (old codes)

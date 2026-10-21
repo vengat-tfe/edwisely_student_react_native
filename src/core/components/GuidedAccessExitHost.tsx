@@ -34,6 +34,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path, Rect } from 'react-native-svg';
 
 import { checkGuidedAccess } from '@core/hooks';
+import { enterExamScreen } from '@core/utils';
 import { useTheme } from '@core/theme';
 
 import { GuidedAccessGuide } from './GuidedAccessGuide';
@@ -72,6 +73,10 @@ const scheduleArm = (): void => {
  * once the exam screen goes away (by ANY route), the post-exam Guided Access check is armed.
  */
 export const GuidedAccessExamMarker = (): null => {
+  // Cross-platform exam presence — anything that would yank the student out of a live exam
+  // (the push-notification tap, the in-app banner) checks this. Registered on BOTH platforms,
+  // unlike the Guided-Access arming below, which is iOS-only.
+  useEffect(() => enterExamScreen(), []);
   useEffect(() => {
     if (!IS_IOS) return undefined;
     mountedExams += 1;

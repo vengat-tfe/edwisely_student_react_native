@@ -123,6 +123,12 @@ export interface ExamGuardConfig {
   /** The lockdown is back in force (re-pinned / Guided Access re-enabled) — drop any
    *  blocking UI shown for `onLockdownLost`. */
   onLockdownRestored?: () => void;
+  /** Fired immediately BEFORE the kiosk guard raises the system "Screen pinning" consent
+   *  prompt (non-Device-Owner devices only — a Device Owner pins silently and this never
+   *  fires). That prompt briefly backgrounds the app, which the SDK reports as a
+   *  self-inflicted APP_BACKGROUNDED; a consumer counting tab-switches uses this to ignore
+   *  exactly that one, instead of blanket-ignoring every return to the foreground. */
+  onKioskPrompt?: () => void;
   /** Return true while the exam is submitting / navigating away. The kiosk guard then skips
    *  re-pinning: on a non-Device-Owner device startLockTask() raises the system
    *  "Screen pinning → Got it" prompt, and a prompt confirmed AFTER the exam ends would pin

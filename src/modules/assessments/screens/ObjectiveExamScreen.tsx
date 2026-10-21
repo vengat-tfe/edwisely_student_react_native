@@ -52,7 +52,7 @@ import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
 import { Bar, PrimaryButton } from '../components';
-import { objErrorMessage, useObjectiveExam } from '../hooks/useObjectiveTest';
+import { isAlreadyFinalised, objErrorMessage, useObjectiveExam } from '../hooks/useObjectiveTest';
 import {
   appendObjProctorLog,
   isPolledViolation,
@@ -106,6 +106,8 @@ const SUBMIT_ON_LEAVE = false;
 /** One proctor report per event_code per this window, so a chatty detector (screen-record,
  *  VPN, overlay…) can't flood the API. The away-family has its own per-away-period dedupe. */
 const PROCTOR_THROTTLE_MS = 10_000;
+/** How long a kiosk pin-prompt may excuse ONE backgrounding before the token goes stale. */
+const PROMPT_GRACE_MS = 4000;
 
 /** Seconds from now until a "YYYY-MM-DD HH:mm:ss" (local) deadline; Infinity when absent
  *  or unparseable (no cap). */
@@ -256,6 +258,24 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     [questions, exam],
   );
 
+  // Persist the CURRENT question wherever the student might be about to lose it. Selecting an
+  // option only updates local state (see `pick`) — it reaches the server when they LEAVE the
+  // question. So tapping a push notification, or the app being killed in the background, threw
+  // away the selection on the question they were looking at: on resume the server had nothing
+  // for it and the option came back blank (reported from QA). The same save also reports the
+  // time spent, which the backend needs to compute the remaining duration on resume.
+  //
+  // Held in a ref because it's called from an unmount cleanup and an AppState listener, both of
+  // which would otherwise capture a stale `idx`/`answers`.
+  const saveCurrentRef = useRef<() => void>(() => {});
+  saveCurrentRef.current = (): void => {
+    if (doneRef.current || !seededRef.current) return; // submitting/submitted — nothing to keep
+    saveOne(idxRef.current, ansRef.current[idxRef.current] ?? null, 3);
+  };
+  // Leaving the screen for ANY reason (notification tap, back, a deep link that replaces the
+  // stack). Fire-and-forget: the request still completes after we unmount.
+  useEffect(() => () => saveCurrentRef.current(), []);
+
   // Final submission — see ObjSubmissionType (5 = faculty ended / force-submitted us).
   // `facultyEnded` marks the realtime-driven paths (exam.ended / force_submit / student_removed):
   // there the faculty backend has ALREADY finalized the attempt, so our submit is best-effort
@@ -309,6 +329,22 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           endedByFaculty: opts?.endedVariant,
         });
       } catch (e) {
+        // The attempt is already final on the server — the student submitted it from WEB while
+        // this device still had it open, or the deadline closed it. Retrying can never succeed,
+        // so land on the Submitted screen rather than looping the "please try again" alert.
+        // Staying here also kept the exam guard mounted, so the phone never UNPINNED and back
+        // just reopened the exam (reported from QA).
+        if (isAlreadyFinalised(e)) {
+          showToast('This test was already submitted.');
+          navigation.replace('AssessmentsSubmitted', {
+            kind: 'obj',
+            answered: built.length,
+            origin: params.origin,
+            title,
+            testId,
+          });
+          return;
+        }
         // Faculty already closed this attempt server-side → the exam is over either way.
         if (opts?.facultyEnded) {
           navigation.replace('AssessmentsSubmitted', {
@@ -398,23 +434,25 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   // recordProctorAction ever returns `tab_switch_count` (as the SUBJECTIVE version does).
   const awayRef = useRef(false);
   const tabCountRef = useRef(0);
-  // Kiosk-prompt grace (Android only): tab-switch counting is disarmed for a short window whenever
-  // the kiosk-engage "Screen pinning → Got it" prompt can appear — on mount AND every time the app
-  // returns after the student unpinned to leave (returning re-engages the pin → a fresh prompt).
-  // Each prompt raises a self-inflicted APP_BACKGROUNDED; with e.g. threshold 2 the RETURN prompt
-  // double-counted a single real switch → auto-submit on re-entry. Genuine tab-switches OUTSIDE the
-  // window still count. iOS has no such prompt → armed from the start.
-  const tabArmedRef = useRef(Platform.OS !== 'android');
-  const graceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Disarm tab-switch counting for `ms`, then re-arm. No-op on iOS. Clears any pending re-arm so
-  // repeated calls (mount, each return) don't leave a stale timer arming it early.
-  const disarmTabGrace = useCallback((ms: number): void => {
-    if (Platform.OS !== 'android') return;
-    tabArmedRef.current = false;
-    if (graceTimerRef.current) clearTimeout(graceTimerRef.current);
-    graceTimerRef.current = setTimeout(() => {
-      tabArmedRef.current = true;
-    }, ms);
+  // Kiosk-prompt grace (Android only). The kiosk-engage "Screen pinning → Got it" prompt briefly
+  // backgrounds the app — a self-inflicted APP_BACKGROUNDED that would otherwise burn a
+  // tab-switch (with threshold 2, the re-pin prompt double-counted one real switch and
+  // auto-submitted on re-entry).
+  //
+  // ONE-SHOT, not a time window. A prompt excuses exactly ONE away event; the next one counts
+  // normally. A window doesn't work here: KioskGuard re-asserts every 500ms and re-prompts every
+  // 5s (ENGAGE_COOLDOWN_MS), so a student who declined pinning is prompted continuously — a 2.5s
+  // window after each prompt left the detector blind half the time, and the earlier version
+  // (disarm on EVERY foreground return) left it blind essentially always, which is what QA hit:
+  // pressing home raised no violation at all.
+  //
+  // `PROMPT_GRACE_MS` only bounds a STALE token — if a prompt somehow raises no backgrounding,
+  // the excuse expires instead of silently swallowing a genuine switch minutes later.
+  // iOS never raises this prompt, so the token is never set and counting is always armed.
+  const promptGraceAtRef = useRef(0);
+  // Passed to the guard, which captures its config ONCE on mount — so this has to be stable.
+  const onKioskPrompt = useCallback(() => {
+    promptGraceAtRef.current = Date.now();
   }, []);
   // Latest tabMonitored for the stable `onViolation` (passed to the guard on mount).
   const monitoredRef = useRef(true);
@@ -430,14 +468,15 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const tabRef = useRef<(v: ViolationType) => void>(() => {});
   tabRef.current = (type) => {
     if (doneRef.current || awayRef.current || pausedRef.current) return;
-    // Grace window (Android): the kiosk-engage "Screen pinning" prompt briefly backgrounds the app
-    // → a self-inflicted APP_BACKGROUNDED. Ignore it (on mount AND on each return, when the re-pin
-    // prompt appears) so it can't burn a tab-switch and auto-submit. A GENUINE tab-switch outside
-    // the window still counts (logged below).
-    if (!tabArmedRef.current) {
-      logger.info(`[SEB][objective] away ignored — kiosk pin-prompt grace [${type}]`);
+    // Consume the one-shot pin-prompt grace: this away is the one the prompt caused, so ignore
+    // it — and clear the token, so the student's NEXT leave is counted even while the guard
+    // keeps re-prompting.
+    if (promptGraceAtRef.current && Date.now() - promptGraceAtRef.current < PROMPT_GRACE_MS) {
+      promptGraceAtRef.current = 0;
+      logger.info(`[SEB][objective] away ignored — kiosk pin-prompt grace (one-shot) [${type}]`);
       return;
     }
+    promptGraceAtRef.current = 0; // expired token — never let it excuse a later switch
     awayRef.current = true;
     reportRef.current(VIOLATION_PROCTOR[type]);
     const threshold = details?.proctoring.tabSwitchThreshold ?? 0;
@@ -648,15 +687,21 @@ export const ObjectiveExamScreen = (): JSX.Element => {
       if (s !== 'active') {
         // Leaving foreground (background / inactive / recent-apps). Stamp only the FIRST transition
         // (iOS fires inactive→background) so we measure the whole away period, not the last hop.
-        if (bgAt == null) bgAt = Date.now();
+        if (bgAt == null) {
+          bgAt = Date.now();
+          // Persist the current question before the app can be killed in the background — same
+          // reason as the unmount save above. FIRST transition only, so an iOS
+          // inactive→background pair doesn't send it twice.
+          saveCurrentRef.current();
+        }
         return;
       }
       awayRef.current = false;
-      // Returning re-engages the kiosk → the "Screen pinning" prompt appears again → a self-
-      // inflicted APP_BACKGROUNDED. Disarm the tab-switch grace so THAT one isn't counted (the
-      // student's actual leave was already counted when they left). A real re-leave after the
-      // window still counts.
-      disarmTabGrace(2500);
+      // NOTE: returning re-engages the kiosk, which may raise the "Screen pinning" prompt and
+      // with it a self-inflicted APP_BACKGROUNDED. That used to be handled by disarming the
+      // tab-switch grace HERE, on every single return — the blind spot behind QA's "home press
+      // raises no violation". The guard now tells us when a prompt is actually raised
+      // (`onKioskPrompt`), so the grace is armed only then.
       const away = bgAt != null ? Math.floor((Date.now() - bgAt) / 1000) : 0;
       bgAt = null;
       if (away <= 0 || doneRef.current || pausedRef.current) return;
@@ -674,7 +719,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
       });
     });
     return () => sub.remove();
-  }, [capToDoe, disarmTabGrace]);
+  }, [capToDoe]);
 
   // Monitoring started — one report per session, once the catalog is available (the guard is
   // engaged by <ExamSessionGuard> as soon as the exam UI mounts).
@@ -882,15 +927,6 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     return () => parent?.setOptions({ gestureEnabled: false });
   }, [navigation]);
 
-  // Disarm the tab-switch grace for the initial kiosk-engage pin prompt on mount (Android). The
-  // return-time re-pin prompt is handled in the AppState effect below. iOS is a no-op.
-  useEffect(() => {
-    disarmTabGrace(3000);
-    return () => {
-      if (graceTimerRef.current) clearTimeout(graceTimerRef.current);
-    };
-  }, [disarmTabGrace]);
-
   // ANY open-session error (closed / no access / attempts / offline) is terminal → show
   // the backend/offline message and close the page on OK. No inline "something went wrong".
   const qErr = exam.questionsQ.isError;
@@ -996,6 +1032,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         onLockdownRestored,
         onCallStateChange,
         isExamEnding,
+        // The guard is about to raise the "Screen pinning" prompt — ignore the backgrounding it
+        // causes, and ONLY that one (see the grace comment above).
+        onKioskPrompt,
         // OPEN BOOK → no kiosk/screen-pinning at all (screenshot-block still applies).
         disableKiosk: !(details?.proctoring.tabMonitored ?? true),
         // Unmonitored (open-book / relaxed) → start NO detection monitors: no AI-app/network/

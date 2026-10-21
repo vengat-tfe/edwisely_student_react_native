@@ -18,6 +18,7 @@ import { ensurePushDeviceSynced } from '@core/push';
 import { ensureOnline, showAlert, showConfirm, showToast, withLoader } from '@core/utils';
 import { DeadlineChooser, planDeadline } from '@modules/activitywall';
 import { selectAuthProfile, useLogout } from '@modules/auth';
+import { useCodingChallengeCard } from '@modules/challenges';
 import {
   CourseRegistrationSection,
   refreshCourseRegistration,
@@ -232,6 +233,11 @@ export const HomeScreen = (): JSX.Element => {
   // Native (iOS) feedback flows — Feedback / Unit / Subject Feedback cards open directly.
   const { openFeedback } = useOpenFeedback();
   const challengeQ = useChallenge(has('challenges'));
+  // The weekly coding card comes from the CHALLENGES module's own endpoint, not from the
+  // dashboard's `challenges` section: that payload carries no assignment id to open and
+  // still reports the pre-handoff 80 XP. Shares the hub's query key, so this fetch warms
+  // the cache the Challenges screen then reads instantly.
+  const { card: codingCard, codingEnabled } = useCodingChallengeCard(has('challenges'));
   const plannerQ = usePlanner(has('my_planner'));
   const coursesQ = useCourses(has('my_courses'));
   const insightsQ = useInsights(has('insights_actions'));
@@ -407,6 +413,16 @@ export const HomeScreen = (): JSX.Element => {
     )?.navigate('challenges', { screen: 'AptitudeSolve' });
   };
 
+  /** Weekly coding challenge → straight into the solve screen for THAT assignment.
+   *  `codingChallengeId` is the assignment id (`coding_challenge.id`), which is exactly
+   *  what the detail + submit endpoints take. */
+  const openCodingChallenge = (codingChallengeId: number): void => {
+    pendingRef.current.add('challenges');
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('challenges', { screen: 'CodingSolve', params: { codingChallengeId } });
+  };
+
   // Weekly-goal edit (pencil) → open the Planner on its Weekly-goals tab. Editing a goal changes
   // the planner section + stats, so mark them for the silent refetch on return.
   const openPlannerGoals = (): void => {
@@ -575,7 +591,10 @@ export const HomeScreen = (): JSX.Element => {
       // those: View Result → Results, else Intro (which reads the real assessment id).
       parent?.navigate('stu-curiosity-assessment', {
         screen: wantsResult ? 'Results' : 'Intro',
-        params: { assessmentId: String(activityId) },
+        // The card's own "Resume" label tells Intro the attempt is already under way.
+        params: wantsResult
+          ? { assessmentId: String(activityId) }
+          : { assessmentId: String(activityId), attempted: action === 'Resume' },
       });
       return;
     }
@@ -913,7 +932,14 @@ export const HomeScreen = (): JSX.Element => {
         if (challengeQ.isPending) return <SectionSkeleton sectionKey="challenges" />;
         if (!challengeQ.data) return null;
         return (
-          <ChallengeSection challenge={challengeQ.data} go={go} onSolve={openDailyChallenge} />
+          <ChallengeSection
+            challenge={challengeQ.data}
+            go={go}
+            onSolve={openDailyChallenge}
+            coding={codingCard}
+            codingEnabled={codingEnabled}
+            onSolveCoding={openCodingChallenge}
+          />
         );
       case 'my_planner':
         if (plannerQ.isPending) return <SectionSkeleton sectionKey="my_planner" />;

@@ -12,12 +12,17 @@
 // Stacking: the target is pushed on top of the CURRENT stack with the Activity Wall beneath it, so
 // Back → wall → wherever the user was (dashboard on a cold start). Nothing underneath is dropped,
 // so an in-progress flow isn't lost.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { CommonActions, type PartialState, type NavigationState } from '@react-navigation/native';
 
 import { firebase } from '@core/firebase';
 import { tokenStorage } from '@core/storage';
-import { logger, setNotificationTapHandler } from '@core/utils';
+import {
+  isExamOnScreen,
+  logger,
+  setNotificationTapHandler,
+  subscribeExamPresence,
+} from '@core/utils';
 import { ACTIVITY_WALL_ROUTE, pushDataOf, resolvePushTarget } from '@modules/activitywall';
 import { authLoggedOut } from '@modules/auth';
 import { useAppDispatch } from '@store';
@@ -53,9 +58,16 @@ export const usePushNotificationRedirect = (isAuthed: boolean, navReady: boolean
     };
   }, [capture]);
 
+  // HOLD everything while an exam is on screen. A notification tap used to navigate straight out
+  // of a live exam, and because a selection only reaches the server when the student LEAVES a
+  // question, whatever they had picked was lost — and the resumed attempt came back with the
+  // full duration instead of the remaining one (reported from QA). It is deferred, NOT dropped:
+  // `pending` survives and opens the moment the exam screen goes away.
+  const examOnScreen = useSyncExternalStore(subscribeExamPresence, isExamOnScreen);
+
   // Open the pending tap as soon as it's safe to.
   useEffect(() => {
-    if (!pending || !isAuthed || !navReady) return;
+    if (!pending || !isAuthed || !navReady || examOnScreen) return;
     let cancelled = false;
     void (async () => {
       const token = (await tokenStorage.getTokens())?.accessToken;
@@ -80,7 +92,7 @@ export const usePushNotificationRedirect = (isAuthed: boolean, navReady: boolean
     return () => {
       cancelled = true;
     };
-  }, [pending, isAuthed, navReady, dispatch]);
+  }, [pending, isAuthed, navReady, examOnScreen, dispatch]);
 };
 
 const openTarget = (data: PushData): void => {

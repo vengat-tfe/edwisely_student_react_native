@@ -8,7 +8,7 @@
 //
 // Perf: keep instances few — render collapsed list rows with `stripMath()` plain
 // text and only mount MathText where content is actually visible (the open card).
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
@@ -100,17 +100,23 @@ export interface MathTextProps {
   pointerless?: boolean;
 }
 
-export const MathText = ({
+// `memo` + a stable `source` are the two perf rules for rich question content
+// (CLAUDE.md): exam and result screens re-render on every selection / timer tick, and
+// without memo each tick re-parses every question body and remounts its images.
+export const MathText = memo(function MathText({
   value,
   image,
   color = T.ink,
   fontSize = 14,
   pointerless = true,
-}: MathTextProps): JSX.Element => {
+}: MathTextProps): JSX.Element {
   const minH = Math.round(fontSize * 1.7);
   const [height, setHeight] = useState(minH);
-  const html = useMemo(
-    () => buildHtml(value, image ?? '', color, fontSize),
+  // The `source` must be a STABLE OBJECT, not merely stable html: `source={{ html }}`
+  // builds a NEW object every render, which makes react-native-webview RELOAD the page
+  // — re-running KaTeX and re-fetching every remote image. Memoize the object itself.
+  const source = useMemo(
+    () => ({ html: buildHtml(value, image ?? '', color, fontSize) }),
     [value, image, color, fontSize],
   );
 
@@ -123,7 +129,7 @@ export const MathText = ({
     <View style={[styles.wrap, { height }]} pointerEvents={pointerless ? 'none' : 'auto'}>
       <WebView
         originWhitelist={['*']}
-        source={{ html }}
+        source={source}
         onMessage={onMessage}
         scrollEnabled={false}
         showsVerticalScrollIndicator={false}
@@ -136,7 +142,7 @@ export const MathText = ({
       />
     </View>
   );
-};
+});
 
 // Wrap fetched solution-page content in a fully-controlled document: normal text
 // size, zoom disabled, the source page's own scripts/styles/links stripped (so its
@@ -182,7 +188,11 @@ const wrapSolution = (rawHtml: string): string => {
  *  Fetches the HTML and re-renders it locally at normal size with KaTeX, then
  *  AUTO-SIZES to its content so the whole solution shows (the screen's ScrollView
  *  scrolls it) — no clipping, no nested scroll. */
-export const SolutionWebView = ({ url }: { url: string }): JSX.Element => {
+export const SolutionWebView = memo(function SolutionWebView({
+  url,
+}: {
+  url: string;
+}): JSX.Element {
   const [html, setHtml] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [docHeight, setDocHeight] = useState(160);
@@ -205,10 +215,11 @@ export const SolutionWebView = ({ url }: { url: string }): JSX.Element => {
     };
   }, [url]);
 
-  const onMessage = (e: WebViewMessageEvent): void => {
+  // Stable, so `SolutionDoc`'s memo actually holds across the height updates.
+  const onMessage = useCallback((e: WebViewMessageEvent): void => {
     const h = Number(e.nativeEvent.data);
     if (Number.isFinite(h) && h > 0) setDocHeight(Math.max(80, Math.ceil(h)));
-  };
+  }, []);
 
   if (failed) {
     return (
@@ -224,11 +235,27 @@ export const SolutionWebView = ({ url }: { url: string }): JSX.Element => {
       </View>
     );
   }
+  return <SolutionDoc html={html} height={docHeight} onMessage={onMessage} />;
+});
+
+/** The WebView half, split out so its `source` can be memoized on `html` alone — the
+ *  parent re-renders on every auto-height message, and an inline `source={{ html }}`
+ *  would reload the page each time (CLAUDE.md rule 2). */
+const SolutionDoc = memo(function SolutionDoc({
+  html,
+  height: docHeight,
+  onMessage,
+}: {
+  html: string;
+  height: number;
+  onMessage: (e: WebViewMessageEvent) => void;
+}): JSX.Element {
+  const source = useMemo(() => ({ html }), [html]);
   return (
     <View style={[styles.solWrap, { height: docHeight }]}>
       <WebView
         originWhitelist={['*']}
-        source={{ html }}
+        source={source}
         style={styles.web}
         scalesPageToFit={false}
         scrollEnabled={false}
@@ -238,7 +265,7 @@ export const SolutionWebView = ({ url }: { url: string }): JSX.Element => {
       />
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   wrap: { width: '100%', overflow: 'hidden' },
