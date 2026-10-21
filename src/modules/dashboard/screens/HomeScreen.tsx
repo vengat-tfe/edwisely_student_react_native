@@ -591,7 +591,10 @@ export const HomeScreen = (): JSX.Element => {
       // those: View Result → Results, else Intro (which reads the real assessment id).
       parent?.navigate('stu-curiosity-assessment', {
         screen: wantsResult ? 'Results' : 'Intro',
-        params: { assessmentId: String(activityId) },
+        // The card's own "Resume" label tells Intro the attempt is already under way.
+        params: wantsResult
+          ? { assessmentId: String(activityId) }
+          : { assessmentId: String(activityId), attempted: action === 'Resume' },
       });
       return;
     }

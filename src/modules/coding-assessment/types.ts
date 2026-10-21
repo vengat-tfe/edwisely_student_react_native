@@ -141,6 +141,13 @@ export interface CodingTest extends CodingTestItem {
    *  `attemptsUsed` can exceed `maxAttempts`. The attempts card shows "Reopened" instead of a
    *  nonsensical 5/4. */
   reopened?: boolean;
+  /** getTestDetails' `start_time` / `doe`, as sent — the Instructions screen keeps Start
+   *  disabled outside this window (see parseServerTime). */
+  startTime?: string;
+  endTime?: string;
+  /** server_time − device clock at fetch time (ms), so the window check uses the server's clock
+   *  rather than a phone that may be set wrong. */
+  serverOffsetMs?: number;
   alreadyStarted?: boolean; // true when getTestDetails returns "Student has already started this test!"
   remainingTimeSecs?: number; // from getTestDetails `remaining_time_seconds` — actual time left when resuming
   proctoringConfig?: ProctoringConfig;

@@ -700,7 +700,10 @@ export const CourseDetailScreen = (): JSX.Element => {
       // screen. Mirrors the activity-wall routing so both surfaces behave the same.
       parent?.navigate('stu-curiosity-assessment', {
         screen: viewResults ? 'Results' : 'Intro',
-        params: { assessmentId: String(a.activityId) },
+        // `attempted` drives Start vs Resume on Intro, same as the Activity Wall passes it.
+        params: viewResults
+          ? { assessmentId: String(a.activityId) }
+          : { assessmentId: String(a.activityId), attempted: a.attempted },
       });
       return;
     }

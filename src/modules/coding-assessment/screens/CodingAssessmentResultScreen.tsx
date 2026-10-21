@@ -279,14 +279,18 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
           );
         })}
 
-        {/* Proctoring note — an open-book attempt isn't proctored, so this doesn't apply. */}
+        {/* Proctoring note — an open-book attempt isn't proctored, so this doesn't apply.
+            The results API carries no proctoring data, so this must not claim the attempt was
+            clean: it used to say "no malpractice flags were raised" for EVERY attempt, even when
+            faculty's report showed several. It only says the session was monitored until the
+            backend sends the student's flags (as the Objective results do). */}
         {test?.proctoringConfig?.mode !== 'open_book' && (
           <View style={styles.monitorNote}>
-            <Icon name="shield" size={16} color={T.success} />
+            <Icon name="shield" size={16} color={T.mutedSoft} />
             <Text style={styles.monitorTx}>
-              {'Session monitored — '}
-              <Text style={{ fontFamily: FONTS.sansBold }}>no malpractice flags</Text>
-              {' were raised during this attempt.'}
+              {'This session was '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>monitored</Text>
+              {'. Your faculty can review any proctoring flags raised during this attempt.'}
             </Text>
           </View>
         )}

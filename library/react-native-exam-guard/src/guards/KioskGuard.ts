@@ -90,6 +90,14 @@ export class KioskGuard {
     if (now - this.lastEngageAt < ENGAGE_COOLDOWN_MS) return;
     this.lastEngageAt = now;
     if (ExamGuardNative?.enterKioskModeWithAdmin) {
+      // Tell the consumer a consent prompt is about to appear, so it can discount the
+      // self-inflicted APP_BACKGROUNDED it causes. Fired before the call, since the prompt can
+      // show synchronously. Never throws into the guard.
+      try {
+        this.config.onKioskPrompt?.();
+      } catch {
+        /* a consumer callback must never break the lockdown */
+      }
       ExamGuardNative.enterKioskModeWithAdmin();
     }
   }
