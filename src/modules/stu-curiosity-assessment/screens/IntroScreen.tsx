@@ -162,7 +162,10 @@ export const IntroScreen = (): JSX.Element => {
   }
 
   const enterAssessment = (): void => {
-    navigation.navigate('Assessment', { assessmentId: String(data.id) });
+    // `resume` → the live ENTER sends `?resume=1`, so the server counts this as a real
+    // re-entry (one of the 2 allowed resumes) and returns the resume counters. A fresh
+    // first start omits it (Timer-v2 §2–3).
+    navigation.navigate('Assessment', { assessmentId: String(data.id), resume });
   };
 
   // The full device-check gate as ONE list: the library's pre-flight failures plus the app-side

@@ -19,6 +19,7 @@ import type {
   CuriosityResults,
   CuriositySubmitReason,
   CuriositySubmitResult,
+  UpdateCuriosityTimerResult,
 } from '../types';
 
 // This student Lambda lives on a different host than the app's main API (see
@@ -219,6 +220,7 @@ export const stuCuriosityAssessmentApi = {
     id: number,
     attemptToken: string | undefined,
     force: boolean,
+    resume = false,
   ): Promise<CuriosityAttemptLive> =>
     be
       .get<Envelope<CuriosityAttemptLive>>('/getCuriosityAttempt', {
@@ -227,6 +229,10 @@ export const stuCuriosityAssessmentApi = {
           mode: 'live',
           device: DEVICE,
           force: force ? 1 : 0,
+          // Timer v2 §2: send resume=1 ONLY on a real re-entry after an exit (the Resume button) —
+          // it re-anchors the clock + bumps resume_count. A plain live read / reconnect / refresh
+          // must NOT send it (those go through readAttemptLive).
+          ...(resume ? { resume: 1 } : {}),
           ...(attemptToken ? { attempt_token: attemptToken } : {}),
         },
       })
@@ -254,6 +260,25 @@ export const stuCuriosityAssessmentApi = {
       .post<
         Envelope<CuriosityGradedQuestion>
       >('/gradeCuriosityQuestion', { id, question, ...(attemptToken ? { attempt_token: attemptToken } : {}) }, GRADE_TIMEOUT)
+      .then((res) => res.data),
+
+  /** Timer-v2 heartbeat — POST /updateCuriosityTimer. The server owns the clock; it decrements only
+   *  when a beat arrives, so `data.seconds_remaining` is AUTHORITATIVE (overwrite the local countdown
+   *  with it). `remaining_seconds` sent here is audit-only (server ignores it). Call it every 2 min
+   *  on the exam screen, on each proctor violation, and ONE final beat on exit — and PAUSE while the
+   *  student is away (see AssessmentScreen). A lost lease 409s (ATTEMPT_TAKEN_OVER), same as other
+   *  writes; a submitted attempt returns `{ seconds_remaining: 0, submitted: true }`. */
+  updateTimer: (
+    id: number,
+    attemptToken: string | undefined,
+    remainingSeconds: number | null,
+  ): Promise<UpdateCuriosityTimerResult> =>
+    be
+      .post<Envelope<UpdateCuriosityTimerResult>>('/updateCuriosityTimer', {
+        id,
+        remaining_seconds: remainingSeconds,
+        ...(attemptToken ? { attempt_token: attemptToken } : {}),
+      })
       .then((res) => res.data),
 
   /** Real call — POST /submitCuriosity. Ends the attempt and generates the

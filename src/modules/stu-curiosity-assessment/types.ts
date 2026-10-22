@@ -129,6 +129,26 @@ export interface CuriosityAttemptLive extends CuriosityProctoringPayload {
   /** One-device lease token (handoff §2.2) — send on every later read/write. Optional: the
    *  lease fails open server-side, and an older backend may not send it. */
   attempt_token?: string;
+  // ── Timer v2 resume policy (FRONTEND_HANDOFF Timer-v2 §2–3). All optional: an older backend omits
+  //    them, and they're only populated on a resume (`resume=1`) read. Allowed = first entry + 2
+  //    resumes (3 sessions total). ──
+  /** Resumes used so far (0, 1, 2). */
+  resume_count?: number;
+  /** Resumes still allowed (`MAX_RESUMES − resume_count`, floored 0). Show "Resume" only while > 0. */
+  resumes_left?: number;
+  /** `true` when the student is out of resumes — the FE must submit, not show the exam. */
+  resume_limit_reached?: boolean;
+}
+
+/** Response from the Timer-v2 `POST /updateCuriosityTimer` heartbeat. `data.seconds_remaining` is
+ *  AUTHORITATIVE — overwrite the local countdown with it on every response. */
+export interface UpdateCuriosityTimerResult {
+  /** Server-owned remaining time, seconds. Render this. */
+  seconds_remaining: number;
+  /** `true` when the attempt is already submitted → stop and go to the receipt. */
+  submitted?: boolean;
+  /** `true` when the student is out of resumes → submit, don't show the exam. */
+  resume_limit_reached?: boolean;
 }
 
 /** Raw response from the real `POST /gradeCuriosityQuestion` endpoint
@@ -313,8 +333,11 @@ export type StuCuriosityAssessmentStackParamList = {
    *  itself has no notion of this, so Activity Wall hands it over directly
    *  rather than Intro re-deriving it. */
   Intro: { assessmentId: string; attempted?: boolean };
-  /** The read + ask flow itself. */
-  Assessment: { assessmentId: string };
+  /** The read + ask flow itself. `resume` is true ONLY on a real re-entry (the
+   *  Intro "Resume" button) → the live ENTER sends `?resume=1` so the server counts
+   *  the resume and returns `resume_count`/`resumes_left`/`resume_limit_reached`.
+   *  A fresh first entry omits it (Timer-v2 §2). */
+  Assessment: { assessmentId: string; resume?: boolean };
   /** Acknowledgement shown right after submitting. */
   Submitted: {
     assessmentId: string;

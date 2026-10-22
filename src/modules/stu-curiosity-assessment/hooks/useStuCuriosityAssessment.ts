@@ -20,8 +20,14 @@ import type {
 export const stuCuriosityAssessmentKeys = {
   all: ['stuCuriosityAssessment'] as const,
   preview: (id: string) => [...stuCuriosityAssessmentKeys.all, 'preview', id] as const,
-  live: (id: string, force: boolean) =>
-    [...stuCuriosityAssessmentKeys.all, 'live', id, force ? 'force' : 'enter'] as const,
+  live: (id: string, force: boolean, resume: boolean) =>
+    [
+      ...stuCuriosityAssessmentKeys.all,
+      'live',
+      id,
+      force ? 'force' : 'enter',
+      resume ? 'resume' : 'fresh',
+    ] as const,
   results: (id: string) => [...stuCuriosityAssessmentKeys.all, 'results', id] as const,
 };
 
@@ -52,13 +58,14 @@ export const useCuriosityAttemptLive = (
   assessmentId: string,
   userId: number | undefined,
   force: boolean,
+  resume: boolean,
 ) =>
   useQuery<CuriosityAttemptLive, ApiError>({
-    queryKey: stuCuriosityAssessmentKeys.live(assessmentId, force),
+    queryKey: stuCuriosityAssessmentKeys.live(assessmentId, force, resume),
     queryFn: async () => {
       const id = Number(assessmentId);
       const stored = userId != null ? attemptTokenStore.get(userId, id) : undefined;
-      const attempt = await stuCuriosityAssessmentApi.enterAttemptLive(id, stored, force);
+      const attempt = await stuCuriosityAssessmentApi.enterAttemptLive(id, stored, force, resume);
       if (userId != null && attempt.attempt_token) {
         attemptTokenStore.set(userId, id, attempt.attempt_token);
       }

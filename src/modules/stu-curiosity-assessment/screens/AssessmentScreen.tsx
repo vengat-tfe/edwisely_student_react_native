@@ -197,6 +197,11 @@ const TAB_ACTIONS: ReadonlySet<CuriosityProctorAction> = new Set<CuriosityProcto
  *  after it reconnects") — the socket/DNS path isn't usable the instant NetInfo flips. */
 const PROCTOR_FLUSH_DELAY_MS = 2000;
 
+/** Timer-v2 §2 — cadence of the server-authoritative timer heartbeat (POST /updateCuriosityTimer).
+ *  Beaten on this interval while the attempt is in the FOREGROUND (paused while away so the time
+ *  spent reading in another app isn't charged), plus on every proctor violation and once on exit. */
+const HEARTBEAT_MS = 120_000;
+
 /** Paste guard fallback: a paste lands its whole payload in ONE change event, so a single
  *  change that adds more than this many characters is treated as a paste even if the clipboard
  *  cache is momentarily stale. Same value as the subjective answer field. */
@@ -232,7 +237,17 @@ export const AssessmentScreen = (): JSX.Element => {
   // `force` flips to true only when the student picks "Continue here" on the
   // ATTEMPT_IN_PROGRESS_ELSEWHERE prompt — that re-runs the ENTRY once with force=1.
   const [force, setForce] = useState(false);
-  const { data, isError, error } = useCuriosityAttemptLive(params.assessmentId, myUserId, force);
+  // `resume` (Intro "Resume" button) → the live ENTER sends `?resume=1`, so the server counts this
+  // re-entry against the 2-resume budget and returns resume_count/resumes_left/resume_limit_reached
+  // (Timer-v2 §2–3). A fresh first start omits it. It's part of the live query key, so it's fixed
+  // for the life of this screen.
+  const resume = params.resume ?? false;
+  const { data, isError, error } = useCuriosityAttemptLive(
+    params.assessmentId,
+    myUserId,
+    force,
+    resume,
+  );
   const gradeQuestion = useGradeQuestion();
   const submitCuriosity = useSubmitCuriosity();
   // Screen stays on (no dim / auto-lock) for the whole attempt — a student reading the passage
@@ -550,6 +565,88 @@ export const AssessmentScreen = (): JSX.Element => {
     return () => clearInterval(t);
   }, [timerArmed, recomputeSec]);
 
+  // ── Server-authoritative timer heartbeat (Timer-v2 §1–4) ──────────────────
+  // POST /updateCuriosityTimer is the source of truth for remaining time. Each beat sends the
+  // FE's last-known remaining and the response's `seconds_remaining` RE-ANCHORS the local
+  // countdown (server wins); `submitted` / `resume_limit_reached` / a 0 remaining mean the attempt
+  // is over → we finalize on our side too. Fired on an interval while FOREGROUND (the interval
+  // below only runs while `appActive`, so away-time isn't beaten and therefore isn't charged — on
+  // return `reconcile()` re-syncs), on every proctor violation, and once on exit (final beat).
+  const beatInFlightRef = useRef(false);
+  const sendBeat = (isFinal = false): void => {
+    if (!data || leftRef.current) return;
+    if (finishedRef.current && !isFinal) return;
+    if (beatInFlightRef.current) return;
+    beatInFlightRef.current = true;
+    void stuCuriosityAssessmentApi
+      .updateTimer(data.id, tokenRef.current, secRef.current)
+      .then(
+        (resp) => {
+          if (leftRef.current || (finishedRef.current && !isFinal)) return;
+          if (typeof resp.seconds_remaining === 'number') setRemaining(resp.seconds_remaining);
+          // Server says the attempt is over — it finalized it, the student is out of resumes, or
+          // the clock hit 0. finish() guards its own re-entry, so a later beat can't double-submit.
+          if (resp.submitted || resp.resume_limit_reached || (resp.seconds_remaining ?? 1) <= 0) {
+            finish('time');
+          }
+        },
+        // A removal (403) / lease takeover (409) tears the attempt down; anything else (offline,
+        // transient 5xx) is ignored — the next beat or the foreground reconcile recovers it.
+        (err: unknown) => {
+          handleTerminalError(err);
+        },
+      )
+      .finally(() => {
+        beatInFlightRef.current = false;
+      });
+  };
+  // Latest beat fn for the interval/violation callers, so the 2-minute cadence is never reset by
+  // the 500 ms display tick re-rendering the screen (a fresh setInterval each render would mean a
+  // beat that never fires).
+  const beatRef = useRef(sendBeat);
+  beatRef.current = sendBeat;
+
+  // Foreground flag that gates the heartbeat interval — paused while away (Timer-v2 §2).
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => setAppActive(s === 'active'));
+    return () => sub.remove();
+  }, []);
+  useEffect(() => {
+    if (!timerArmed || !appActive) return undefined;
+    const t = setInterval(() => beatRef.current(), HEARTBEAT_MS);
+    return () => clearInterval(t);
+  }, [timerArmed, appActive]);
+
+  // Final beat on exit (Timer-v2 §2) — on an unmount while the attempt is still LIVE (not
+  // submitted, not torn down by a removal/takeover), tell the server the last-known remaining
+  // time. Fire-and-forget: the screen is going away, so nothing consumes the response. A normal
+  // submit / teardown already set finishedRef/leftRef, so this won't fire a stray post-submit beat.
+  useEffect(
+    () => () => {
+      if (finishedRef.current || leftRef.current) return;
+      void stuCuriosityAssessmentApi
+        .updateTimer(assessmentId, tokenRef.current, secRef.current)
+        .catch(() => {});
+    },
+    [assessmentId],
+  );
+
+  // Live-entry resume/time gate (Timer-v2 §3) — the student entered this screen but the server
+  // says the attempt is already over for them: out of resumes, or (defensively) the clock has
+  // expired. Don't show the exam — submit immediately (reason 'timer') and route to Submitted.
+  // The sec<=0 case is also caught by the auto-submit effect below once the deadline seeds; this
+  // adds the resume_limit_reached case. Runs once; finish() guards re-entry.
+  const entryGatedRef = useRef(false);
+  useEffect(() => {
+    if (!data || entryGatedRef.current || finishedRef.current) return;
+    if (data.resume_limit_reached === true || data.seconds_remaining <= 0) {
+      entryGatedRef.current = true;
+      finish('time');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
   // Out of time → auto-submit (no confirmation). Recorded BEFORE finish() sets finishedRef
   // (which stops all reporting) — autoSubmitTriggered, handoff §4.
   useEffect(() => {
@@ -601,7 +698,7 @@ export const AssessmentScreen = (): JSX.Element => {
         if (finishedRef.current) return;
         setRemaining(fresh.seconds_remaining);
         queryClient.setQueryData<CuriosityAttemptLive>(
-          stuCuriosityAssessmentKeys.live(params.assessmentId, force),
+          stuCuriosityAssessmentKeys.live(params.assessmentId, force, resume),
           (old) => ({ ...fresh, attempt_token: fresh.attempt_token ?? old?.attempt_token }),
         );
       })
@@ -620,6 +717,7 @@ export const AssessmentScreen = (): JSX.Element => {
     assessmentId,
     params.assessmentId,
     force,
+    resume,
     queryClient,
     setRemaining,
     handleTerminalError,
@@ -746,6 +844,10 @@ export const AssessmentScreen = (): JSX.Element => {
       logger.info(`[SEB][curiosity] violation: ${v.type}`);
       const action = VIOLATION_ACTION[v.type];
       if (action) report(action);
+      // Timer-v2 §2 — beat on every (non-away) violation, so the server's remaining time is fresh
+      // at the moment of a flagged event. The away family returned above; it must NOT beat (that
+      // would charge the instant of leaving, which §2 says to pause).
+      beatRef.current();
     },
     [report],
   );
