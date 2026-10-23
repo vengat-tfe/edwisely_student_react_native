@@ -18,6 +18,7 @@ import {
 
 import { datadog } from '@core/datadog';
 import {
+  EmptyState,
   ErrorState,
   ExamCallOverlay,
   GuidedAccessExamMarker,
@@ -84,9 +85,15 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   const runner = useAdaptiveRunner(testId);
   const meta = runner.init.data;
   const current = runner.current;
+  // getTest can return 200 "No questions available yet" with an empty questions[] (the bank isn't
+  // populated yet). Show that instead of an endless "Preparing" loader, and hold the countdown.
+  const noQuestions = !!meta && meta.questions.length === 0;
+  const noQuestionsRef = useRef(noQuestions);
+  noQuestionsRef.current = noQuestions;
 
   const [secs, setSecs] = useState<number | null>(null);
-  const [sheet, setSheet] = useState<'end' | null>(null);
+  // 'end' = End-test confirm · 'done' = "Questions completed" (engine/fallback bank exhausted).
+  const [sheet, setSheet] = useState<'end' | 'done' | null>(null);
   const finishingRef = useRef(false);
   // `finishingRef` doubles as the guard's isExamEnding (skip re-pinning while submitting/navigating).
   const isExamEnding = useCallback(() => finishingRef.current, []);
@@ -345,9 +352,17 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     void submitRef.current(trigger);
   }, []);
 
+  // "Questions completed" — open once each time the engine (or the fallback bank) runs dry at the
+  // frontier. Review → back to Q1 (Prev/Next as usual); Submit → manual final submission.
+  const noMorePrevRef = useRef(false);
+  useEffect(() => {
+    if (runner.noMore && !noMorePrevRef.current && !finishingRef.current) setSheet('done');
+    noMorePrevRef.current = runner.noMore;
+  }, [runner.noMore]);
+
   // Whole-test countdown; frozen while faculty-paused; auto-submit (timeout) at 0.
   useEffect(() => {
-    if (secs == null || paused) return undefined;
+    if (secs == null || paused || noQuestions) return undefined;
     if (secs <= 0) {
       void submitFinal('timeout');
       return undefined;
@@ -355,7 +370,7 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     const t = setTimeout(() => setSecs((s) => (s == null ? s : s - 1)), 1000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- per-tick effect
-  }, [secs, paused]);
+  }, [secs, paused, noQuestions]);
 
   // Background-time correction + kiosk-prompt grace (mirrors objective). The countdown is a JS
   // setTimeout the OS suspends in the background; on return, subtract the elapsed wall-seconds (via
@@ -374,7 +389,7 @@ export const AdaptiveExamScreen = (): JSX.Element => {
       disarmTabGrace(2500); // the return re-pin prompt
       const away = bgAt != null ? Math.floor((Date.now() - bgAt) / 1000) : 0;
       bgAt = null;
-      if (away <= 0 || finishingRef.current || pausedRef.current) return;
+      if (away <= 0 || finishingRef.current || pausedRef.current || noQuestionsRef.current) return;
       setSecs((cur) => {
         if (cur == null) return cur;
         const next = capToDoe(Math.max(0, cur - away));
@@ -501,6 +516,34 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     return (
       <View style={[styles.screen, { paddingTop: insets.top + 40 }]}>
         <ErrorState error={runner.init.error} onRetry={() => void runner.init.refetch()} />
+      </View>
+    );
+  }
+  if (noQuestions) {
+    if (runner.init.isFetching) {
+      return (
+        <View style={styles.screen}>
+          <Loader label="Checking for questions…" color={tone.solid} />
+        </View>
+      );
+    }
+    return (
+      <View style={[styles.screen, { paddingTop: insets.top + 40 }]}>
+        <EmptyState
+          title="No questions available yet"
+          body={
+            meta.message || 'Questions for this test are still being prepared. Try again shortly.'
+          }
+          actionLabel="Retry"
+          onAction={() => void runner.init.refetch()}
+        />
+        <Touchable
+          accessibilityLabel="Go back"
+          onPress={() => navigation.goBack()}
+          style={styles.emptyBack}
+        >
+          <Text style={styles.errText}>Go back</Text>
+        </Touchable>
       </View>
     );
   }
@@ -710,6 +753,52 @@ export const AdaptiveExamScreen = (): JSX.Element => {
           </>
         ) : null}
 
+        {/* ── questions completed (engine / fallback bank exhausted) ── */}
+        {sheet === 'done' ? (
+          <>
+            <Touchable
+              accessibilityLabel="Close"
+              onPress={() => setSheet(null)}
+              style={styles.backdrop}
+            >
+              <View />
+            </Touchable>
+            <View style={[styles.sheet, { paddingBottom: insets.bottom + 22 }]}>
+              <View style={styles.grabber} />
+              <View style={[styles.endIcon, { backgroundColor: tone.soft }]}>
+                <Icon.check size={19} color={tone.solid} />
+              </View>
+              <Text style={styles.confirmTitle}>Questions completed</Text>
+              <Text style={styles.confirmSub}>
+                You&apos;ve answered all the questions in this test. Review your answers or submit
+                now.
+              </Text>
+              <View style={{ gap: 9, marginTop: 18 }}>
+                <Touchable
+                  accessibilityLabel="Submit test"
+                  onPress={() => {
+                    setSheet(null);
+                    void submitFinal('manual');
+                  }}
+                  style={[styles.leaveBtn, { backgroundColor: tone.solid }]}
+                >
+                  <Text style={[styles.leaveText, { color: inkOn(tone.solid) }]}>Submit test</Text>
+                </Touchable>
+                <Touchable
+                  accessibilityLabel="Review answers"
+                  onPress={() => {
+                    setSheet(null);
+                    runner.goTo(0);
+                  }}
+                  style={styles.keepBtn}
+                >
+                  <Text style={styles.keepText}>Review answers</Text>
+                </Touchable>
+              </View>
+            </View>
+          </>
+        ) : null}
+
         {/* Faculty paused (realtime exam.paused) → freeze + block until exam.resumed. */}
         {paused ? (
           <View style={styles.overlay}>
@@ -788,6 +877,7 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   errText: { fontSize: 14, color: T.muted, textAlign: 'center', fontFamily: FONTS.sansMedium },
+  emptyBack: { alignSelf: 'center', paddingVertical: 12, paddingHorizontal: 20, marginBottom: 40 },
   topBar: {
     paddingHorizontal: 14,
     paddingBottom: 10,

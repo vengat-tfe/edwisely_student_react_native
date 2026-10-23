@@ -76,7 +76,9 @@ interface LeaderDTO {
   is_self?: number;
 }
 interface ResultsDTO {
-  name?: string;
+  name?: string; // legacy — the test name now lives in test_details.name
+  test_details?: { name?: string; subject?: string; results_release_time?: string | null };
+  results?: number; // 1 = class analytics done (results viewable); 0 = not yet. Absent → treat as ready
   theta_trend?: number[];
   overall_theta?: number;
   overall_theta_improvement?: number;
@@ -103,7 +105,7 @@ interface ReviewOptionDTO {
   id?: number;
   name?: string;
   is_answer?: number; // 1 = correct key
-  selected_option_id?: number | null; // the student's pick (id), when present
+  selected_option_id?: number | null; // FLAG: 1 = the student selected this option, 0 = not
 }
 interface ReviewQDTO {
   question_id?: number;
@@ -111,7 +113,7 @@ interface ReviewQDTO {
   name?: string;
   solution?: string;
   solution_image?: string;
-  selected_option_id?: number | null;
+  selected_option_id?: number | null; // question-level picked option ID (legacy shape, if sent)
   test_questions_options?: ReviewOptionDTO[];
 }
 
@@ -132,11 +134,15 @@ export interface AdaResultsComputed {
   byTopic: { topic: string; c: number; n: number; acc: number }[];
   byBloom: { bloom: string; n: number; c: number; acc: number }[];
   cumTrend: number[]; // cumulative accuracy in answered order
-  perQ: { correct: boolean; diff: string }[]; // for pattern dots / path chips / time bars
+  perQ: { correct: boolean; skipped: boolean; diff: string }[]; // pattern dots / path chips / time bars
   integrityAvailable: boolean;
 }
 export interface AdaptiveResultsVM {
   title: string;
+  /** false only when the backend explicitly says results aren't released yet (`results: 0`). */
+  ready: boolean;
+  /** "23 Oct, 10:00 AM" from test_details.results_release_time, or null when unknown. */
+  releaseLabel: string | null;
   ab: AbilityModel;
   d: AdaResultsComputed;
 }
@@ -171,6 +177,19 @@ const masteryToneOf = (band?: string): AbilityMastery => {
   return { label, tone };
 };
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// "2026-10-23 10:00:00" (IST wall-clock) → "23 Oct, 10:00 AM". Parsed by hand — no Intl/timezone
+// math (Hermes), the string is already IST.
+const releaseLabelOf = (s?: string | null): string | null => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(s ?? '');
+  if (!m) return null;
+  const month = MONTHS[Number(m[2]) - 1];
+  if (!month) return null;
+  const h = Number(m[4]);
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${Number(m[3])} ${month}, ${h12}:${m[5]} ${h < 12 ? 'AM' : 'PM'}`;
+};
+
 const rankNumber = (rank?: string): number => {
   const n = Number((rank ?? '').split('/')[0]?.trim());
   return Number.isFinite(n) ? n : 0;
@@ -183,7 +202,7 @@ const mapAbility = (d: ResultsDTO): AbilityModel => {
     order: i + 1,
     thetaValue: t.theta_value ?? 0,
     isCorrect: t.is_correct === 1,
-    state: t.is_correct === 1 ? 'correct' : 'wrong',
+    state: t.is_correct === 1 ? 'correct' : t.is_correct === -1 ? 'skipped' : 'wrong',
     timeSec: t.time_spent_per_question ?? 0,
     classSec: t.timetaken ?? 0,
   }));
@@ -273,6 +292,7 @@ const mapComputed = (d: ResultsDTO): AdaResultsComputed => {
     cumTrend: d.cumulative_accuracy ?? [],
     perQ: tpq.map((t) => ({
       correct: t.is_correct === 1,
+      skipped: t.is_correct === -1,
       diff: DIFF_LABEL[t.difficulty_level ?? 0] ?? '—',
     })),
     integrityAvailable: !!d.integrity && d.integrity.status !== 'not_available',
@@ -287,7 +307,14 @@ export const adaptiveResultsApi = {
       .then((res) =>
         safeMap('results', () => {
           const d = res.data ?? {};
-          return { title: d.name ?? 'Adaptive assessment', ab: mapAbility(d), d: mapComputed(d) };
+          const title = d.test_details?.name || d.name || 'Adaptive assessment';
+          return {
+            title,
+            ready: d.results !== 0,
+            releaseLabel: releaseLabelOf(d.test_details?.results_release_time),
+            ab: mapAbility(d),
+            d: mapComputed(d),
+          };
         }),
       ),
 
@@ -299,16 +326,20 @@ export const adaptiveResultsApi = {
         safeMap('review', () =>
           (res.data ?? []).map((q) => {
             const opts = q.test_questions_options ?? [];
-            const pickedId =
-              q.selected_option_id ??
-              opts.find((o) => o.selected_option_id != null)?.selected_option_id ??
-              null;
+            // Per-option selected_option_id is a 1/0 FLAG (not an id). Fall back to a
+            // question-level picked option id if the backend ever sends one.
+            const flagged = opts.findIndex((o) => o.selected_option_id === 1);
+            const byId =
+              q.selected_option_id != null
+                ? opts.findIndex((o) => o.id === q.selected_option_id)
+                : -1;
+            const pickedIdx = flagged >= 0 ? flagged : byId;
             return {
               questionId: q.question_id ?? q.id ?? 0,
               q: q.name ?? '',
               options: opts.map((o) => o.name ?? ''),
               answer: opts.findIndex((o) => o.is_answer === 1),
-              picked: pickedId != null ? opts.findIndex((o) => o.id === pickedId) : null,
+              picked: pickedIdx >= 0 ? pickedIdx : null,
               sol: q.solution ?? '',
             };
           }),

@@ -157,7 +157,7 @@ export interface AbilityPathEntry {
   order: number;
   thetaValue: number; // difficulty the test aimed at (Easy −1 · Medium 0 · Hard +1)
   isCorrect: boolean;
-  state: 'correct' | 'wrong';
+  state: 'correct' | 'wrong' | 'skipped'; // skipped = unanswered (is_correct -1)
   timeSec: number;
   classSec: number; // class-average seconds for that difficulty
   h?: AdaResultEntry; // full question — only present in the mock model, not the real API

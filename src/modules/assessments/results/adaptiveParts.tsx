@@ -182,8 +182,16 @@ export const CorrectnessPattern = ({ path }: { path: AbilityPathEntry[] }): JSX.
           style={[
             styles.patternSq,
             {
-              backgroundColor: p.isCorrect ? ST.successSoft : ST.dangerSoft,
-              borderColor: p.isCorrect ? `${ST.success}55` : `${ST.danger}55`,
+              backgroundColor: p.isCorrect
+                ? ST.successSoft
+                : p.state === 'skipped'
+                  ? T.chip
+                  : ST.dangerSoft,
+              borderColor: p.isCorrect
+                ? `${ST.success}55`
+                : p.state === 'skipped'
+                  ? `${T.mutedSoft}55`
+                  : `${ST.danger}55`,
             },
           ]}
         />

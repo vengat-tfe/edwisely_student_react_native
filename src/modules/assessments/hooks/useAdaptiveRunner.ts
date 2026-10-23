@@ -72,7 +72,10 @@ export const AdaptiveSubmitReason = {
 } as const;
 export type AdaptiveSubmitReasonKey = keyof typeof AdaptiveSubmitReason;
 
-const BLOOM = ['remember', 'understand', 'apply'];
+// All six Bloom levels, lowercase. The backend mixes case (`questions[]` sends "Remember",
+// `default_questions` sends "understand"), so every lookup goes through bloomIdx.
+const BLOOM = ['remember', 'understand', 'apply', 'analyze', 'evaluate', 'create'];
+const bloomIdx = (b: string): number => BLOOM.indexOf(b.trim().toLowerCase());
 /** Fallback picker (handoff §2): same topic → same bloom, then harder, then easier; exclude seen. */
 const pickFallback = (
   bank: Record<string, AdaptiveQ[]>,
@@ -83,9 +86,11 @@ const pickFallback = (
     .flat()
     .filter((q) => !seen.has(q.id) && q.id !== current.id);
   if (!candidates.length) return null;
-  const curBloom = BLOOM.indexOf(current.bloomsLevel);
+  const curBloom = bloomIdx(current.bloomsLevel);
   const bloomRank = (b: string): number => {
-    const i = BLOOM.indexOf(b);
+    const i = bloomIdx(b);
+    if (i < 0) return 99; // unrecognised level → rank last
+    if (curBloom < 0) return 0; // current level unknown → any known level is equally good
     if (i === curBloom) return 0;
     return i > curBloom ? i - curBloom : curBloom - i + 0.5; // harder preferred over equally-distant easier
   };
@@ -134,6 +139,8 @@ export interface AdaptiveRunner {
   select: (optionId: number) => void;
   /** Go back one question (local, no API). */
   goPrev: () => void;
+  /** Jump to an already-served question by 0-based index (local, no API) — "Review answers". */
+  goTo: (i: number) => void;
   /** Advance: cached-forward (local) at a middle question, or submit-and-fetch at the frontier. */
   goNext: () => Promise<void>;
   /** Final submission. Even on network error it resolves (test is considered done). */
@@ -208,6 +215,14 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
     if (advancing || submitting) return;
     setIndex((i) => Math.max(0, i - 1));
   }, [advancing, submitting]);
+
+  const goTo = useCallback(
+    (i: number): void => {
+      if (advancing || submitting) return;
+      setIndex(Math.max(0, Math.min(history.length - 1, i)));
+    },
+    [advancing, submitting, history.length],
+  );
 
   // Submit the current entry's answer, append the returned question at the END, and jump to it.
   // Shared by the frontier Next and (flag ON) the edited-earlier re-submit — both "keep + append".
@@ -334,6 +349,7 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
     submitting,
     select,
     goPrev,
+    goTo,
     goNext,
     finalSubmit,
     logTabSwitch,

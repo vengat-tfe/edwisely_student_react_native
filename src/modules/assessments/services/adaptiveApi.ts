@@ -104,6 +104,10 @@ interface AdaSubmitQDTO {
 }
 interface AdaSubmitFinalDTO {
   status?: number;
+  // The handoff returns these at the TOP level; `data` is the older nested shape (kept as fallback).
+  submission_id?: string;
+  submitted_questions_count?: number;
+  test_submission_type?: number;
   data?: {
     submission_id?: string;
     submitted_questions_count?: number;
@@ -144,6 +148,8 @@ export interface AdaptiveInit {
    *  Each carries its restored `selectedOptionIds`; the last element is the current frontier. */
   questions: AdaptiveQ[];
   resume: boolean; // true when the backend returned an in-progress attempt (resume_test === 1)
+  /** Server message — shown when `questions` is empty (200 "No questions available yet"). */
+  message: string;
   bank: Record<string, AdaptiveQ[]>; // default_questions, keyed by topic_code
   /** Resolved proctoring controls (mirrors objective). Drives the exam-guard + tab-switch. */
   proctoring: {
@@ -209,6 +215,7 @@ const mapInit = (d: AdaInitDTO): AdaptiveInit => {
     first: questions[0] ?? null,
     questions,
     resume: (d.resume_test ?? 0) === 1,
+    message: d.message ?? '',
     bank: Object.fromEntries(
       Object.entries(d.default_questions ?? {}).map(([k, arr]) => [
         k,
@@ -302,8 +309,8 @@ export const adaptiveApi = {
         reason,
       })
       .then((res) => ({
-        submissionId: res.data?.submission_id ?? '',
-        submittedCount: res.data?.submitted_questions_count ?? 0,
+        submissionId: res.submission_id ?? res.data?.submission_id ?? '',
+        submittedCount: res.submitted_questions_count ?? res.data?.submitted_questions_count ?? 0,
       })),
 
   /** 4 — proctoring tab-switch log (fire-and-forget; adaptive host, is_adaptive: 1). */

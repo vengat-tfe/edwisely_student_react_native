@@ -75,11 +75,14 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
       </View>
     );
   }
-  if (resultsQ.isError || !resultsQ.data) {
+  // Not viewable yet: an error/empty response, or the backend's explicit `results: 0` (class
+  // analytics cron hasn't run). Show the release time when test_details carries one.
+  if (resultsQ.isError || !resultsQ.data || !resultsQ.data.ready) {
+    const releaseLabel = resultsQ.data?.releaseLabel;
     return (
       <View style={[styles.screen, { paddingTop: insets.top }]}>
         <ResultHeader
-          title="Adaptive results"
+          title={resultsQ.data?.title ?? 'Adaptive results'}
           sub=""
           rightTop=""
           rightBottom=""
@@ -88,7 +91,11 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
         />
         <EmptyState
           title="Results aren't ready yet"
-          body="Your adaptive results will appear here once grading is complete."
+          body={
+            releaseLabel
+              ? `Results will be released on ${releaseLabel}.`
+              : 'Your adaptive results will appear here once grading is complete.'
+          }
         />
       </View>
     );
@@ -172,7 +179,7 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
                     cx={trendX(i)}
                     cy={Number((CH - ((d.cumTrend[i] ?? 0) / 100) * CH).toFixed(1))}
                     r={3.5}
-                    fill={p.correct ? ST.success : ST.danger}
+                    fill={p.correct ? ST.success : p.skipped ? T.mutedSoft : ST.danger}
                   />
                 ))}
               </Svg>
@@ -193,7 +200,12 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
                 {d.perQ.map((p, i) => (
                   <View
                     key={i}
-                    style={[styles.pathChip, { borderColor: p.correct ? ST.success : ST.danger }]}
+                    style={[
+                      styles.pathChip,
+                      {
+                        borderColor: p.correct ? ST.success : p.skipped ? T.mutedSoft : ST.danger,
+                      },
+                    ]}
                   >
                     <Text style={styles.pathChipText}>{p.diff[0]}</Text>
                   </View>
@@ -264,7 +276,11 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
                         styles.timeBar,
                         {
                           height: Math.max(5, (s / slowest) * 92),
-                          backgroundColor: d.perQ[i]?.correct ? tone.solid : '#D83A2A99',
+                          backgroundColor: d.perQ[i]?.correct
+                            ? tone.solid
+                            : d.perQ[i]?.skipped
+                              ? `${T.mutedSoft}99`
+                              : '#D83A2A99',
                         },
                       ]}
                     />
