@@ -5,7 +5,7 @@
 // per-course "next due" deadline chip, which made cards inconsistent.
 import { useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -14,7 +14,10 @@ import { EmptyState, Touchable } from '@core/components';
 import { selectAuthProfile } from '@modules/auth';
 
 import { CoursesListSkeleton, GradientBg, Icon } from '../components';
+import { SLListRow } from '../components/SLEntryCards';
 import { useCourses } from '../hooks/useCourseOverview';
+import { listSummary } from '../selflearn/engine';
+import { selfLearnApi } from '../services/selfLearnApi';
 import { COURSE_TONES, FONTS, serifBold, T } from '../theme';
 import type { CourseListItem, CourseStackParamList } from '../types';
 
@@ -86,6 +89,14 @@ const CourseCard = ({
           </Text>
         </View>
       </View>
+      {/* Self-learning status — read from the saved progress only (no per-card fetch). A
+          course with no topics has no path (its units are all empty), so no row. */}
+      {course.topicsCount > 0 ? (
+        <SLListRow
+          sl={listSummary(selfLearnApi.peekProgress(course.csmId), course.unitsCount)}
+          tone={tone}
+        />
+      ) : null}
     </Touchable>
   );
 };
@@ -94,6 +105,8 @@ export const CoursesListScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<CourseStackParamList>>();
   const profile = useSelector(selectAuthProfile);
+  // Re-render on return so each card's self-learning row reflects progress made meanwhile.
+  useIsFocused();
 
   const coursesQuery = useCourses();
   const courses = coursesQuery.data ?? [];

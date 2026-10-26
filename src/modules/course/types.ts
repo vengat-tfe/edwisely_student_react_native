@@ -37,6 +37,16 @@ export type CourseStackParamList = {
     initialTab?: 'overview' | 'study' | 'tasks' | 'practice' | 'grades';
     focusTopicCode?: string;
   };
+  // Self-learning mode for one course — opened from the course page's Overview / Study
+  // entry cards. Same id triple as CourseDetail (its queries are already cached).
+  SelfLearn: {
+    csmId: number;
+    sectionId: number;
+    accountIds: number[];
+    name: string;
+    code?: string | null;
+    toneIndex?: number;
+  };
 };
 
 // ───── getCourses (dashboard lambda) ─────

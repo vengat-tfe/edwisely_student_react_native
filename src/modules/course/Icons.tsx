@@ -72,6 +72,7 @@ export const Icon = {
   chevronRight: make(p('M9 6l6 6-6 6')),
   chevronLeft: make(p('M15 6l-6 6 6 6')),
   chevronDown: make(p('M6 9l6 6 6-6')),
+  chevronUp: make(p('M6 15l6-6 6 6')),
   user: make((c, sw) => (
     <>
       <Circle cx={12} cy={8} r={4} stroke={c} strokeWidth={sw} />
@@ -190,6 +191,33 @@ export const Icon = {
     <>
       {s('M22 9L12 5 2 9l10 4 10-4z', c, sw)}
       {s('M6 11v5c0 1 3 3 6 3s6-2 6-3v-5', c, sw)}
+    </>
+  )),
+  // ── Self-learning (prototype SLI) ──
+  lock: make((c, sw) => (
+    <>
+      <Rect x={5} y={11} width={14} height={10} rx={2} stroke={c} strokeWidth={sw} />
+      {s('M8 11V8a4 4 0 018 0v3', c, sw)}
+    </>
+  )),
+  alert: make((c, sw) => (
+    <>
+      {s('M12 3.5l9.5 17h-19z', c, sw)}
+      {s('M12 10v4.5M12 17.5v.01', c, sw)}
+    </>
+  )),
+  route: make((c, sw) => (
+    <>
+      <Circle cx={6} cy={19} r={2.5} stroke={c} strokeWidth={sw} />
+      <Circle cx={18} cy={5} r={2.5} stroke={c} strokeWidth={sw} />
+      {s('M8.5 19H16a3.5 3.5 0 000-7H8a3.5 3.5 0 010-7h7.5', c, sw)}
+    </>
+  )),
+  forward: make(p('M5 5l7 7-7 7M13 5l7 7-7 7')),
+  help: make((c, sw) => (
+    <>
+      <Circle cx={12} cy={12} r={9} stroke={c} strokeWidth={sw} />
+      {s('M9.6 9.3a2.5 2.5 0 014.8.9c0 1.7-2.4 2.2-2.4 3.8M12 17.3v.01', c, sw)}
     </>
   )),
 };

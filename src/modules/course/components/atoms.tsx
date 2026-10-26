@@ -121,8 +121,16 @@ export const Avatar = ({
   );
 };
 
-const hex = (bx: number, by: number, w: number, h: number): string =>
-  [
+// The prototype's clip-path hexagon, rotated like its `transform: rotate(12deg)` — the
+// points are rotated about the box centre here (no view transform: SVG + transform crashes
+// on the New Arch).
+const HEX_ROT = (12 * Math.PI) / 180;
+const hex = (bx: number, by: number, w: number, h: number): string => {
+  const cx = bx + w / 2;
+  const cy = by + h / 2;
+  const cos = Math.cos(HEX_ROT);
+  const sin = Math.sin(HEX_ROT);
+  return [
     [bx + 0.25 * w, by + 0.04 * h],
     [bx + 0.75 * w, by + 0.04 * h],
     [bx + w, by + 0.5 * h],
@@ -130,8 +138,13 @@ const hex = (bx: number, by: number, w: number, h: number): string =>
     [bx + 0.25 * w, by + 0.96 * h],
     [bx, by + 0.5 * h],
   ]
-    .map(([x, y]) => `${x},${y}`)
+    .map(([x, y]) => {
+      const dx = (x as number) - cx;
+      const dy = (y as number) - cy;
+      return `${cx + dx * cos - dy * sin},${cy + dx * sin + dy * cos}`;
+    })
     .join(' ');
+};
 
 // Diagonal plum gradient + the decorative rotated hexagon used on cards/hero.
 export const GradientBg = ({
@@ -162,7 +175,8 @@ export const GradientBg = ({
       </Defs>
       <Rect x="0" y="0" width={width} height={height} fill={`url(#${id})`} />
       <Polygon
-        points={hex(width - hexSize + hexRight, hexTop, hexSize, hexSize)}
+        // CSS `right: hexRight` → the box's left edge is width - size - right.
+        points={hex(width - hexSize - hexRight, hexTop, hexSize, hexSize)}
         fill="rgba(255,255,255,0.1)"
       />
     </Svg>

@@ -6,6 +6,9 @@
 //   • office docs/other   → Google Docs viewer in a WebView, with an external-open
 //                           fallback (pattern mirrors subjective/FileViewer.tsx)
 // "Mark done" is local-only — there's no material-progress API yet (⚠️ MOCK, approved).
+// Self-learning reuses this viewer with `sl`: its kicker replaces the meta line, an
+// optional "why" note sits under the header, and the footer's action reports back to the
+// path (prototype SLMMaterialPlayer) instead of only ticking the local flag.
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -26,9 +29,10 @@ import { storage } from '@core/storage';
 import { downloadToDevice, ensureOnline, showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
-import { FONTS, T, type Tone } from '../theme';
+import { FONTS, ST, T, type Tone } from '../theme';
 import type { CoMaterial } from '../types';
 import { GhostButton, SolidButton } from './atoms';
+import { SLButton } from './SLAtoms';
 
 const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic'];
 const VIDEO_EXTS = ['mp4', 'mov', 'webm', 'm4v', '3gp', 'mkv'];
@@ -70,6 +74,7 @@ export const MaterialViewer = ({
   tone,
   insets,
   onClose,
+  sl,
 }: {
   material: CoMaterial;
   tone: Tone;
@@ -77,6 +82,14 @@ export const MaterialViewer = ({
   // where reading insets returns 0).
   insets: EdgeInsets;
   onClose: () => void;
+  /** Self-learning mode — see the header comment. `done` comes from the path's state. */
+  sl?: {
+    kicker: string;
+    note?: string;
+    done: boolean;
+    doneLabel?: string | null;
+    onDone: () => void;
+  };
 }): JSX.Element => {
   const [pdfLocal, setPdfLocal] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState(false);
@@ -298,48 +311,82 @@ export const MaterialViewer = ({
           <HIcon size={17} color={tone.solid} />
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
+          {sl ? (
+            <Text style={styles.slKicker} numberOfLines={1}>
+              {sl.kicker}
+            </Text>
+          ) : null}
           <Text style={styles.hTitle} numberOfLines={1}>
             {m.name}
           </Text>
-          <Text style={styles.hMeta}>{meta}</Text>
+          {sl ? null : <Text style={styles.hMeta}>{meta}</Text>}
         </View>
         {/* A link shows a redirect (→) affordance and opens in the browser; a real file
             shows a download icon and saves to the device (never opens a browser tab). */}
-        <Touchable
-          accessibilityLabel={isLink ? 'Open link' : 'Download'}
-          onPress={isLink ? openExternally : downloadFile}
-          disabled={downloading}
-          style={styles.iconBtn}
-        >
-          {isLink ? (
-            <Icon.arrowRight size={15} color={T.muted} />
-          ) : (
-            <Icon.download size={15} color={T.muted} />
-          )}
-        </Touchable>
+        {sl ? null : (
+          <Touchable
+            accessibilityLabel={isLink ? 'Open link' : 'Download'}
+            onPress={isLink ? openExternally : downloadFile}
+            disabled={downloading}
+            style={styles.iconBtn}
+          >
+            {isLink ? (
+              <Icon.arrowRight size={15} color={T.muted} />
+            ) : (
+              <Icon.download size={15} color={T.muted} />
+            )}
+          </Touchable>
+        )}
         <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.iconBtn}>
           <Icon.x size={15} color={T.muted} />
         </Touchable>
       </View>
 
+      {sl?.note ? (
+        <View style={styles.slNote}>
+          <Icon.target size={14} color={ST.warning} style={{ marginTop: 1 }} />
+          <Text style={styles.slNoteText}>{sl.note}</Text>
+        </View>
+      ) : null}
+
       <View style={styles.flex1}>{body}</View>
 
-      <View style={[styles.footer, { paddingBottom: insets.bottom + 14 }]}>
-        <Text style={styles.footerNote}>
-          {done ? 'Marked as done' : 'Mark as done once you finish'}
-        </Text>
-        {done ? (
-          <GhostButton
-            label="Done"
-            tone={tone}
-            leadingIcon={Icon.check}
-            height={36}
-            onPress={onClose}
+      {sl ? (
+        <View style={[styles.footer, { paddingTop: 12, paddingBottom: insets.bottom + 16 }]}>
+          <Text style={[styles.footerNote, { lineHeight: 16 }]}>
+            {sl.done ? 'Already marked done' : 'Mark it done once you’ve gone through it'}
+          </Text>
+          <SLButton
+            label={sl.doneLabel || (sl.done ? 'Next step' : 'Mark done')}
+            color={tone.solid}
+            h={42}
+            fs={13.5}
+            arrow
+            arrowSize={14}
+            onPress={() => {
+              markDone();
+              sl.onDone();
+            }}
           />
-        ) : (
-          <SolidButton label="Mark done" tone={tone.solid} height={36} onPress={markDone} />
-        )}
-      </View>
+        </View>
+      ) : (
+        <View style={[styles.footer, { paddingBottom: insets.bottom + 14 }]}>
+          <Text style={styles.footerNote}>
+            {done ? 'Marked as done' : 'Mark as done once you finish'}
+          </Text>
+          {done ? (
+            <GhostButton
+              label="Done"
+              tone={tone}
+              leadingIcon={Icon.check}
+              height={36}
+              onPress={onClose}
+            />
+          ) : (
+            <SolidButton label="Mark done" tone={tone.solid} height={36} onPress={markDone} />
+          )}
+        </View>
+      )}
     </View>
   );
 };
@@ -424,5 +471,29 @@ const styles = StyleSheet.create({
     borderTopColor: T.line,
     backgroundColor: T.surface,
   },
-  footerNote: { flex: 1, fontSize: 11.5, color: T.muted },
+  footerNote: { flex: 1, fontSize: 11.5, fontFamily: FONTS.sans, color: T.muted },
+  // self-learning
+  slKicker: {
+    fontSize: 9.5,
+    fontFamily: FONTS.mono,
+    color: T.mutedSoft,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  slNote: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'flex-start',
+    // Inside the prototype's padded body: 16 from the header, 12 gap to the content.
+    marginTop: 16,
+    marginBottom: 12,
+    marginHorizontal: 16,
+    paddingVertical: 9,
+    paddingHorizontal: 11,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: `${ST.warning}33`,
+    backgroundColor: ST.warningSoft,
+  },
+  slNoteText: { flex: 1, fontSize: 12, lineHeight: 17, fontFamily: FONTS.sans, color: T.ink },
 });

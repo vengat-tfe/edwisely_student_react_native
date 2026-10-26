@@ -45,7 +45,7 @@ const RATES = [1, 1.25, 1.5, 0.75];
 // our WebView that leaks through around the card content instead of the app's surface
 // color. Appended AFTER the card's own <style>, so this wins on rule order (plus
 // !important) and strips just that page-level styling, leaving the card itself untouched.
-const CARD_RESET =
+export const CARD_RESET =
   '<meta name="viewport" content="width=device-width, initial-scale=1">' +
   '<style>html,body{background:transparent !important;margin:0 !important;padding:0 !important;' +
   'min-height:0 !important;height:auto !important;display:block !important;}</style>';

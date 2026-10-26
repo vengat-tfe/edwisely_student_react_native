@@ -23,6 +23,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
@@ -83,6 +84,9 @@ import {
   useTrackCardProgress,
   useUnitStudyContent,
 } from '../hooks/useCourseOverview';
+import { useSelfLearn } from '../hooks/useSelfLearn';
+import { SLOverviewCard, SLStudyBanner } from '../components/SLEntryCards';
+import { summary, type SLSummary } from '../selflearn/engine';
 import type {
   AdaptiveTopic,
   AnSwocItem,
@@ -325,6 +329,29 @@ export const CourseDetailScreen = (): JSX.Element => {
   }, [taskSearch]);
   const tasksQuery = useCourseTasks(csmId, profile?.semester, taskSearchDebounced);
   const trackCard = useTrackCardProgress();
+  // Self-learning entry cards (Overview + Study). Materials only load with the Study tab —
+  // the Overview keeps its single-call landing.
+  const selfLearn = useSelfLearn(ref, params.name, tab === 'study');
+  const slSummary = useMemo(
+    () =>
+      selfLearn.course?.units.length && selfLearn.state
+        ? summary(selfLearn.course, selfLearn.state)
+        : undefined,
+    [selfLearn.course, selfLearn.state],
+  );
+  const stackNav = useNavigation<NativeStackNavigationProp<CourseStackParamList>>();
+  const openSelfLearn = useCallback(
+    () =>
+      stackNav.navigate('SelfLearn', {
+        csmId,
+        sectionId: params.sectionId,
+        accountIds: ref.accountIds,
+        name: params.name,
+        code: params.code,
+        toneIndex: params.toneIndex,
+      }),
+    [stackNav, csmId, params.sectionId, ref.accountIds, params.name, params.code, params.toneIndex],
+  );
 
   // Auto-load the next page of tasks near the bottom of the shared tab ScrollView —
   // replaces a "Load more tasks" button (matches web's infinite-scroll behaviour).
@@ -943,6 +970,8 @@ export const CourseDetailScreen = (): JSX.Element => {
             onStartCatchup={startTrackFromAction}
             onSpotlightAction={onSpotlightAction}
             onFullInsights={openFullInsights}
+            selfLearn={slSummary}
+            onOpenSelfLearn={openSelfLearn}
           />
         ) : null}
         {tab === 'study' ? (
@@ -958,6 +987,8 @@ export const CourseDetailScreen = (): JSX.Element => {
             setMaterial={openMaterial}
             openSimulation={setSimulation}
             openDeck={setDeck}
+            selfLearn={slSummary}
+            onOpenSelfLearn={openSelfLearn}
           />
         ) : null}
         {tab === 'tasks' ? (
@@ -1118,6 +1149,8 @@ const OverviewTab = ({
   onStartCatchup,
   onSpotlightAction,
   onFullInsights,
+  selfLearn,
+  onOpenSelfLearn,
 }: {
   tone: Tone;
   overview?: CourseOverview;
@@ -1134,6 +1167,9 @@ const OverviewTab = ({
   ) => void;
   onSpotlightAction: (s: CoSpotlight) => void;
   onFullInsights: () => void;
+  /** Self-learning summary for the entry card — undefined until the path is computed. */
+  selfLearn?: SLSummary;
+  onOpenSelfLearn: () => void;
 }): JSX.Element => {
   const st = overview?.stats;
   const nTopics = sylUnits.reduce((a, u) => a + u.topics.length, 0);
@@ -1255,6 +1291,7 @@ const OverviewTab = ({
 
   return (
     <View style={styles.tabPad}>
+      {selfLearn ? <SLOverviewCard sl={selfLearn} tone={tone} onPress={onOpenSelfLearn} /> : null}
       {/* Announcement — ⚠️ MOCK copy (no API), approved */}
       <View style={[styles.announce, { borderColor: `${ORANGE.solid}33` }]}>
         <View style={styles.announceIcon}>
@@ -1508,6 +1545,8 @@ const StudyTab = ({
   setMaterial,
   openSimulation,
   openDeck,
+  selfLearn,
+  onOpenSelfLearn,
 }: {
   tone: Tone;
   subjectRef: SubjectRef;
@@ -1522,6 +1561,9 @@ const StudyTab = ({
   setMaterial: (m: CoMaterial) => void;
   openSimulation: (s: CoSimulation) => void;
   openDeck: (d: DeckOpen) => void;
+  /** Self-learning summary for the banner — undefined until the path is computed. */
+  selfLearn?: SLSummary;
+  onOpenSelfLearn: () => void;
 }): JSX.Element => {
   const isMat = selUnitId === 'materials';
   const isSim = selUnitId === 'simulations';
@@ -1733,6 +1775,7 @@ const StudyTab = ({
       </View>
 
       <View style={styles.studyBody}>
+        {selfLearn ? <SLStudyBanner sl={selfLearn} tone={tone} onPress={onOpenSelfLearn} /> : null}
         {isMat ? (
           <>
             <Text style={styles.studyH2}>Materials</Text>
