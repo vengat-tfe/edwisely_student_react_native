@@ -3,7 +3,7 @@
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 
 import { Touchable } from '@core/components';
@@ -361,6 +361,10 @@ export interface ReviewItem {
   aimedAt?: number; // theta the test aimed at for this question
   timeSec?: number; // your time (s) — shown against the class average
   classSec?: number; // class-average time (s) for this difficulty
+  // Optional image URLs (adaptive review sends question_img / option_img / solution_image).
+  qImg?: string;
+  optionImgs?: (string | undefined)[]; // parallel to `options`
+  solImg?: string;
 }
 const diffBg = (d: Difficulty): string =>
   d === 'Hard' ? ST.dangerSoft : d === 'Easy' ? ST.successSoft : ST.warningSoft;
@@ -467,6 +471,10 @@ export const ReviewTab = ({
                 ) : (
                   <MdText value={q.q} style={styles.revBodyQ} />
                 )}
+                {/* FIXED-height boxes so an image load never reflows the expanded card. */}
+                {q.qImg ? (
+                  <Image source={{ uri: q.qImg }} style={styles.revImg} resizeMode="contain" />
+                ) : null}
                 <View style={{ gap: 6 }}>
                   {q.options.map((opt, k) => {
                     const isAns = k === q.answer;
@@ -485,6 +493,13 @@ export const ReviewTab = ({
                         ) : (
                           <MdText value={opt} style={styles.revOptText} />
                         )}
+                        {q.optionImgs?.[k] ? (
+                          <Image
+                            source={{ uri: q.optionImgs[k] }}
+                            style={styles.revOptImg}
+                            resizeMode="cover"
+                          />
+                        ) : null}
                         {isAns ? (
                           <Text style={[styles.revTag, { color: ST.success }]}>CORRECT</Text>
                         ) : isYours ? (
@@ -497,7 +512,7 @@ export const ReviewTab = ({
                 {ua == null ? (
                   <Text style={styles.revNoAns}>You did not answer this question.</Text>
                 ) : null}
-                {q.sol ? (
+                {q.sol || q.solImg ? (
                   <View
                     style={[
                       styles.solBox,
@@ -508,11 +523,18 @@ export const ReviewTab = ({
                       <Icon.bulb size={14} color={tone.solid} />
                       <Text style={[styles.solHeadText, { color: tone.ink }]}>Solution</Text>
                     </View>
-                    {isRichContent(q.sol) ? (
+                    {!q.sol ? null : isRichContent(q.sol) ? (
                       <RichText value={q.sol} fontSize={12.5} />
                     ) : (
                       <MdText value={q.sol} style={styles.solText} />
                     )}
+                    {q.solImg ? (
+                      <Image
+                        source={{ uri: q.solImg }}
+                        style={[styles.revImg, { marginBottom: 0, marginTop: q.sol ? 8 : 0 }]}
+                        resizeMode="contain"
+                      />
+                    ) : null}
                   </View>
                 ) : null}
               </View>
@@ -741,4 +763,6 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
   },
   solText: { fontSize: 12.5, color: T.ink, lineHeight: 19 },
+  revImg: { width: '100%', height: 180, borderRadius: 8, marginBottom: 10 },
+  revOptImg: { width: 40, height: 40, borderRadius: 6, backgroundColor: T.surfaceAlt },
 });

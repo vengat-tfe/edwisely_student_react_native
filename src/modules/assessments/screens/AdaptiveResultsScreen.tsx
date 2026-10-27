@@ -115,6 +115,9 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
     topic: AB.topics[0]?.topic ?? '',
     sol: q.sol,
     picked: q.picked,
+    qImg: q.qImg,
+    optionImgs: q.optionImgs,
+    solImg: q.solImg,
     time: AB.path[i]?.timeSec ?? 0,
     diff: asDifficulty(d.perQ[i]?.diff ?? ''),
     aimedAt: AB.path[i]?.thetaValue,
@@ -157,6 +160,15 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
               <StatCard v={fmtT(d.avgT)} l="Avg / Q" />
               <StatCard v={d.peakLabel} l="Peak level" />
             </View>
+            {/* Grade + learning efficiency (handoff Flow 12) — only when the backend sends them. */}
+            {d.grade != null || d.learningEfficiency != null ? (
+              <View style={styles.statgrid}>
+                {d.grade != null ? <StatCard v={d.grade} l="Grade" /> : null}
+                {d.learningEfficiency != null ? (
+                  <StatCard v={`${d.learningEfficiency}%`} l="Learning efficiency" />
+                ) : null}
+              </View>
+            ) : null}
 
             {/* trend */}
             <View style={cardStyle}>

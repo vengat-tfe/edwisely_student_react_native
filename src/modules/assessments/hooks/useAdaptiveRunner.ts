@@ -22,6 +22,7 @@ import { datadog } from '@core/datadog';
 
 import {
   adaptiveApi,
+  type AdaptiveActionType,
   type AdaptiveAnswer,
   type AdaptiveInit,
   type AdaptiveQ,
@@ -62,7 +63,8 @@ export const useAdaptiveInit = (testId: number): ReturnType<typeof useQuery<Adap
 /** Final-submission triggers (map to the API's test_submission_type + reason). */
 export const AdaptiveSubmitReason = {
   timeout: { type: 1, reason: 'timeout' },
-  back: { type: 2, reason: 'back_navigation' },
+  // Left the test mid-way (screen unmounted without a submit) — handoff Flow 13.
+  interruption: { type: 2, reason: 'interruption' },
   manual: { type: 3, reason: 'user_submit' },
   tabSwitch: { type: 4, reason: 'tabSwitchLimitExceeded' },
   // Faculty ended / force-submitted / removed the student over realtime (type 5 = faculty, like
@@ -135,7 +137,7 @@ export interface AdaptiveRunner {
   noMore: boolean;
   advancing: boolean;
   submitting: boolean;
-  /** Set the selection for the current question (SCQ: replaces). */
+  /** Toggle an option on the current question. SCQ: pick / tap-again-to-clear; MSQ: add / remove. */
   select: (optionId: number) => void;
   /** Go back one question (local, no API). */
   goPrev: () => void;
@@ -168,10 +170,15 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
     if (!init.data || history.length !== 0 || seenRef.current.size !== 0) return;
     const qs = init.data.questions;
     if (qs.length === 0) return;
-    const entries: AdaptiveEntry[] = qs.map((q) => ({
+    // Every question BEFORE the last was already sent — answered OR skipped — so it counts as
+    // submitted with its saved selection ([] for a skip). Otherwise answering a previously skipped
+    // question after a resume would never be re-POSTed. The last one is the unsent frontier
+    // (unless it already carries an answer).
+    const entries: AdaptiveEntry[] = qs.map((q, i) => ({
       q,
       selected: q.selectedOptionIds,
-      submittedSelected: q.selectedOptionIds.length > 0 ? q.selectedOptionIds : null,
+      submittedSelected:
+        i < qs.length - 1 || q.selectedOptionIds.length > 0 ? q.selectedOptionIds : null,
     }));
     qs.forEach((q) => seenRef.current.add(q.id));
     setHistory(entries);
@@ -185,7 +192,8 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
   }, [index]);
 
   const answerOf = useCallback(
-    (entry: AdaptiveEntry): AdaptiveAnswer => ({
+    (entry: AdaptiveEntry, actionType: AdaptiveActionType = 1): AdaptiveAnswer => ({
+      actionType,
       questionId: entry.q.id,
       fieldType: entry.q.fieldType,
       sectionId: entry.q.sectionId,
@@ -202,26 +210,66 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
     (optionId: number): void => {
       setHistory((h) => {
         if (index < 0 || index >= h.length) return h;
+        const cur = h[index]!;
+        const has = cur.selected.includes(optionId);
+        // field_type 2 (MSQ) → toggle membership (kept sorted so the dirty check is order-free).
+        // field_type 1 (SCQ) → pick, or tap the picked one again to clear it (handoff §6).
+        // (field_type 3 numeric has no options — not handled yet.)
+        const selected =
+          cur.q.fieldType === 2
+            ? (has ? cur.selected.filter((x) => x !== optionId) : [...cur.selected, optionId]).sort(
+                (a, b) => a - b,
+              )
+            : has
+              ? []
+              : [optionId];
         const next = h.slice();
-        // SCQ single-select: replace. (MCQ/numeric not handled yet — same as before.)
-        next[index] = { ...next[index]!, selected: [optionId] };
+        next[index] = { ...cur, selected };
         return next;
       });
     },
     [index],
   );
 
+  // Leaving an already-submitted question whose answer was CHANGED, without Next (Previous / a
+  // jump) → save it in place: action_type 3, next 0 — recorded, no new question (handoff Flows 6 +
+  // 18). Fire-and-forget; marked submitted only on success, so a failed save stays dirty and the
+  // next Next / final submit still carries it. The unsent frontier is left for Next / final.
+  const saveIfDirty = useCallback(
+    (at: number): void => {
+      const entry = history[at];
+      if (
+        !entry ||
+        entry.submittedSelected == null ||
+        sameSel(entry.selected, entry.submittedSelected)
+      )
+        return;
+      const sent = entry.selected;
+      void adaptiveApi
+        .saveAnswer(testId, answerOf(entry, 3))
+        .then(() =>
+          setHistory((h) => (h[at]?.q.id === entry.q.id ? withSubmitted(h, at, sent) : h)),
+        )
+        .catch(() => {});
+    },
+    [history, testId, answerOf],
+  );
+
   const goPrev = useCallback((): void => {
-    if (advancing || submitting) return;
-    setIndex((i) => Math.max(0, i - 1));
-  }, [advancing, submitting]);
+    if (advancing || submitting || index <= 0) return;
+    saveIfDirty(index);
+    setIndex(index - 1);
+  }, [advancing, submitting, index, saveIfDirty]);
 
   const goTo = useCallback(
     (i: number): void => {
       if (advancing || submitting) return;
-      setIndex(Math.max(0, Math.min(history.length - 1, i)));
+      const target = Math.max(0, Math.min(history.length - 1, i));
+      if (target === index) return;
+      saveIfDirty(index);
+      setIndex(target);
     },
-    [advancing, submitting, history.length],
+    [advancing, submitting, history.length, index, saveIfDirty],
   );
 
   // Submit the current entry's answer, append the returned question at the END, and jump to it.
@@ -303,11 +351,29 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
       doneRef.current = true;
       setSubmitting(true);
       const { type, reason } = AdaptiveSubmitReason[trigger];
-      // The frontier (last served) question is the one never POSTed via Next — send it with next:0.
-      const frontier = history[history.length - 1];
+      const lastAt = history.length - 1;
       try {
-        if (!frontier) return { submissionId: '', submittedCount: 0 };
-        const result = await adaptiveApi.submitTestFinal(testId, answerOf(frontier), type, reason);
+        // On an EDITED earlier question → save it first (action_type 3), since the final payload
+        // carries one answer. Best-effort: never blocks the submission.
+        if (index !== lastAt) {
+          const shown = history[index];
+          if (
+            shown &&
+            shown.submittedSelected != null &&
+            !sameSel(shown.selected, shown.submittedSelected)
+          )
+            await adaptiveApi.saveAnswer(testId, answerOf(shown, 3)).catch(() => {});
+        }
+        // question_answers is optional (handoff §2.3): send the last question only when it was
+        // never POSTed via Next, or was changed after it was (action_type 2, next 0).
+        const frontier = history[lastAt];
+        const pending =
+          frontier &&
+          (frontier.submittedSelected == null ||
+            !sameSel(frontier.selected, frontier.submittedSelected))
+            ? answerOf(frontier, 2)
+            : null;
+        const result = await adaptiveApi.submitTestFinal(testId, pending, type, reason);
         // Datadog custom action — support/debug signal for adaptive exam submission.
         datadog.rum.addAction('assessment.submit_succeeded', { test_id: testId, adaptive: true });
         return result;
@@ -325,7 +391,7 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
         setSubmitting(false);
       }
     },
-    [history, testId, answerOf],
+    [history, index, testId, answerOf],
   );
 
   const logTabSwitch = useCallback((): void => {

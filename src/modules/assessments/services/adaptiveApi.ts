@@ -17,8 +17,13 @@ const adaptive = apiFor(
   `https://g5yrbrzz1i.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`,
 );
 
-const DEVICE = Constants.deviceName ?? Platform.OS;
-const DEVICE_DETAILS = `${Platform.OS} ${String(Platform.Version)}; EdwiselyStudent`.slice(0, 120);
+// Handoff §2.3: `device` is the platform CLASS ('web' | 'mobile'); the model + OS go in details.
+const DEVICE = 'mobile';
+const DEVICE_DETAILS =
+  `${Constants.deviceName ?? 'device'}; ${Platform.OS} ${String(Platform.Version)}; EdwiselyStudent`.slice(
+    0,
+    200,
+  );
 
 // IST "YYYY-MM-DD HH:MM:SS" without Intl (Hermes lacks reliable timeZone support): shift the
 // epoch by +5:30 and read the UTC wall-clock, which then equals IST wall-clock.
@@ -88,6 +93,7 @@ interface AdaInitDTO {
     mode?: string;
   };
   proctoring_events?: { event_code: string; id: number }[];
+  tab_switches_allowed?: number; // top-level limit — fallback when `proctoring` is null
 }
 interface AdaSubmitQDTO {
   status?: number;
@@ -119,11 +125,12 @@ interface AdaSubmitFinalDTO {
 export interface AdaptiveOption {
   id: number;
   name: string;
+  img?: string; // option_img URL ('' → undefined)
 }
 export interface AdaptiveQ {
   id: number;
   name: string;
-  fieldType: 1 | 2 | 3; // 1 SCQ · 2 MCQ · 3 Numeric (SCQ handled for now)
+  fieldType: 1 | 2 | 3; // 1 SCQ · 2 MSQ (multi-select) · 3 Numeric (not handled yet)
   marks: number;
   negativeMarks: number;
   topicCode: string;
@@ -172,8 +179,15 @@ export interface AdaptiveSubmitResult {
   submittedCount: number;
 }
 
+/** Handoff §6 `action_type`: 1 Next · 2 final submission · 3 save / jump (no new question) ·
+ *  4 Previous. `next` is derived: 1 only for action_type 1 — the backend serves a new question
+ *  only then. (4 is defined but not sent: the handoff notes it can make the backend append an
+ *  extra question, so Previous/jump save an edited answer with 3 instead.) */
+export type AdaptiveActionType = 1 | 2 | 3 | 4;
+
 /** One answer's structured input — the runner supplies this; the api builds the wire row. */
 export interface AdaptiveAnswer {
+  actionType: AdaptiveActionType;
   questionId: number;
   fieldType: number;
   sectionId: number;
@@ -193,7 +207,11 @@ const mapQuestion = (q: AdaQuestionDTO): AdaptiveQ => ({
   topicCode: q.topic_code ?? '',
   bloomsLevel: q.blooms_level ?? '',
   sectionId: q.section_id ?? 0,
-  options: (q.test_questions_options ?? []).map((o) => ({ id: o.id, name: o.name ?? '' })),
+  options: (q.test_questions_options ?? []).map((o) => ({
+    id: o.id,
+    name: o.name ?? '',
+    img: o.option_img || undefined,
+  })),
   selectedOptionIds: (q.test_questions_options ?? [])
     .filter((o) => o.selected_option === 1)
     .map((o) => o.id),
@@ -225,7 +243,11 @@ const mapInit = (d: AdaInitDTO): AdaptiveInit => {
     proctoring: {
       // Defaults to MONITORED / unlimited until the backend sends the config (mirrors objective).
       tabMonitored: !d.proctoring?.disable_tab_switch,
-      tabSwitchThreshold: d.proctoring?.tab_switch_threshold ?? 0,
+      // Top-level tab_switches_allowed is the fallback when `proctoring` is absent (handoff §4).
+      tabSwitchThreshold: Math.max(
+        0,
+        d.proctoring?.tab_switch_threshold ?? d.tab_switches_allowed ?? 0,
+      ),
       forceFullscreen: d.proctoring?.force_fullscreen === 1,
       disableCopyPaste: d.proctoring?.disable_copy_paste === 1,
       mode: d.proctoring?.mode ?? '',
@@ -237,13 +259,14 @@ const mapInit = (d: AdaInitDTO): AdaptiveInit => {
   };
 };
 
-// question_answers[0] wire row — shared by advance (next:1) and final (next:0).
-const answerRow = (a: AdaptiveAnswer, next: 0 | 1): Record<string, unknown> => ({
+// question_answers[0] wire row — shared by Next / save / final. `next` follows action_type.
+// timetaken is a JSON string [[start, end, secs]] (handoff §5d), timestamps in IST.
+const answerRow = (a: AdaptiveAnswer): Record<string, unknown> => ({
   question_id: a.questionId,
-  timetaken: istNow(),
+  timetaken: JSON.stringify([[istFmt(a.startedTimeMs), istNow(), a.totalTimetaken]]),
   screenshot: 0,
   isBookMarked: false,
-  action_type: a.optionIds.length > 0 ? 1 : 0, // 1 answered · 0 skipped
+  action_type: a.actionType,
   field_type: a.fieldType,
   question_section_id: a.sectionId,
   question_section_marks: a.sectionMarks,
@@ -253,7 +276,7 @@ const answerRow = (a: AdaptiveAnswer, next: 0 | 1): Record<string, unknown> => (
   internet_speed: 0,
   question_option_id: a.optionIds,
   is_ai_picker: a.isAiPicker ? 1 : 0,
-  next,
+  next: a.actionType === 1 ? 1 : 0,
 });
 
 export const adaptiveApi = {
@@ -263,15 +286,15 @@ export const adaptiveApi = {
       .get<AdaInitDTO>('/adaptiveGetTest', { params: { test_id: testId } })
       .then((res) => safeMap('init', () => mapInit(res))),
 
-  /** 2 — submit the current answer and fetch the next question. 4.5s timeout → caller
-   *  falls back to the local bank. `noMore` when the engine returns no questions. */
+  /** 2 — submit the current answer (action_type 1 = Next) and fetch the next question. 4.5s
+   *  timeout → caller falls back to the local bank. `noMore` when the engine returns no questions. */
   submitQuestion: (testId: number, a: AdaptiveAnswer): Promise<AdaptiveAdvance> =>
     adaptive
       .post<AdaSubmitQDTO>(
         '/adaptiveMcqQuestionSubmission',
         {
           questionnaire_id: testId,
-          question_answers: [answerRow(a, 1)],
+          question_answers: [answerRow({ ...a, actionType: 1 })],
           total_timetaken: a.totalTimetaken,
         },
         { timeout: 4500 },
@@ -292,17 +315,30 @@ export const adaptiveApi = {
         return { next: dto ? mapQuestion(dto) : null, noMore: dto == null };
       }),
 
-  /** 3 — final submission. Returns the submission id + recorded count. */
+  /** 2b — save an answer WITHOUT advancing (action_type 3, next 0): an edited earlier question the
+   *  student is leaving via Previous / a jump (handoff Flows 6 + 18). The backend records it (theta
+   *  re-computed on a changed option) and returns `question: null` — nothing to map. */
+  saveAnswer: (testId: number, a: AdaptiveAnswer): Promise<void> =>
+    adaptive
+      .post<AdaSubmitQDTO>('/adaptiveMcqQuestionSubmission', {
+        questionnaire_id: testId,
+        question_answers: [answerRow({ ...a, actionType: 3 })],
+        total_timetaken: a.totalTimetaken,
+      })
+      .then(() => undefined),
+
+  /** 3 — final submission. `a` is the last answer not yet sent via Next (action_type 2) or null —
+   *  `question_answers` is optional (handoff §2.3). Returns the submission id + recorded count. */
   submitTestFinal: (
     testId: number,
-    a: AdaptiveAnswer,
-    submissionType: number, // 1 timeout · 2 back · 3 manual · 4 tab-switch
+    a: AdaptiveAnswer | null,
+    submissionType: number, // 1 timeout · 2 interruption · 3 manual · 4 tab-switch · 5 faculty
     reason: string,
   ): Promise<AdaptiveSubmitResult> =>
     adaptive
       .post<AdaSubmitFinalDTO>('/adaptiveMcqTestSubmission', {
         questionnaire_id: testId,
-        question_answers: [answerRow(a, 0)],
+        ...(a ? { question_answers: [answerRow({ ...a, actionType: 2 })] } : {}),
         test_submission_type: submissionType,
         device: DEVICE,
         device_details: DEVICE_DETAILS,

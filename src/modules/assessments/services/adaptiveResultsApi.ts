@@ -60,6 +60,7 @@ interface TopicDTO {
   final_theta?: number;
   theta_improvement?: number;
   mastery_band?: string;
+  mastery_level?: string;
 }
 interface BloomDTO {
   name?: string;
@@ -87,6 +88,12 @@ interface ResultsDTO {
   total_time?: number;
   percentage?: number; // ability score (NOT %-correct)
   mastery_band?: string;
+  mastery_level?: string; // Expert | Advanced | Intermediate | Beginner | Struggling (fallback for band)
+  theta_improvement?: number; // fallback for overall_theta_improvement
+  initial_avg_theta?: number; // fallbacks when theta_trend is empty
+  final_avg_theta?: number;
+  learning_efficiency?: number;
+  grade_achieved?: string;
   class_average_ability?: number;
   total_questions_count?: number;
   correct_answered_count?: number;
@@ -106,6 +113,7 @@ interface ReviewOptionDTO {
   name?: string;
   is_answer?: number; // 1 = correct key
   selected_option_id?: number | null; // FLAG: 1 = the student selected this option, 0 = not
+  option_img?: string;
 }
 interface ReviewQDTO {
   question_id?: number;
@@ -113,6 +121,7 @@ interface ReviewQDTO {
   name?: string;
   solution?: string;
   solution_image?: string;
+  question_img?: string;
   selected_option_id?: number | null; // question-level picked option ID (legacy shape, if sent)
   test_questions_options?: ReviewOptionDTO[];
 }
@@ -136,6 +145,8 @@ export interface AdaResultsComputed {
   cumTrend: number[]; // cumulative accuracy in answered order
   perQ: { correct: boolean; skipped: boolean; diff: string }[]; // pattern dots / path chips / time bars
   integrityAvailable: boolean;
+  grade: string | null; // grade_achieved ("A+", "B" …), null when absent
+  learningEfficiency: number | null; // learning_efficiency (%), null when absent
 }
 export interface AdaptiveResultsVM {
   title: string;
@@ -154,6 +165,9 @@ export interface AdaptiveReviewQ {
   answer: number; // index of the correct option (-1 if hidden)
   picked: number | null; // index the student selected
   sol: string;
+  qImg?: string;
+  optionImgs: (string | undefined)[];
+  solImg?: string;
 }
 
 const DIFF_COLOR: Record<string, string> = {
@@ -163,18 +177,22 @@ const DIFF_COLOR: Record<string, string> = {
 };
 const DIFF_LABEL: Record<number, string> = { 1: 'Easy', 2: 'Medium', 3: 'Hard' };
 
-// mastery_band (design labels) → theme tone, matching the mock masteryOf.
+// mastery_band / mastery_level → theme tone, matching the mock masteryOf. Both scales map onto
+// the same three tones (strong / middling / weak).
+const MASTERY_TONE: Partial<Record<AbilityMastery['label'], string>> = {
+  Expert: ST.success,
+  Advanced: ST.success,
+  Proficient: ST.success,
+  Intermediate: ST.warning,
+  Developing: ST.warning,
+  Beginner: ST.danger,
+  Beginning: ST.danger,
+  Struggling: ST.danger,
+};
 const masteryToneOf = (band?: string): AbilityMastery => {
-  const label = (band as AbilityMastery['label']) || 'Unknown';
-  const tone =
-    label === 'Advanced' || label === 'Proficient'
-      ? ST.success
-      : label === 'Developing'
-        ? ST.warning
-        : label === 'Beginning'
-          ? ST.danger
-          : T.mutedSoft;
-  return { label, tone };
+  const known = band != null && band in MASTERY_TONE;
+  const label = known ? (band as AbilityMastery['label']) : 'Unknown';
+  return { label, tone: MASTERY_TONE[label] ?? T.mutedSoft };
 };
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -222,17 +240,17 @@ const mapAbility = (d: ResultsDTO): AbilityModel => {
     initialTheta: tp.initial_theta ?? 0,
     finalTheta: tp.final_theta ?? 0,
     delta: +(tp.theta_improvement ?? 0).toFixed(2),
-    mastery: masteryToneOf(tp.mastery_band),
+    mastery: masteryToneOf(tp.mastery_band || tp.mastery_level),
     acc: Math.round(tp.performance ?? 0),
   }));
   return {
     trend,
     path,
-    initialTheta: trend[0] ?? 0,
-    finalTheta: d.overall_theta ?? trend[trend.length - 1] ?? 0,
-    growth: +(d.overall_theta_improvement ?? 0).toFixed(2),
+    initialTheta: trend[0] ?? d.initial_avg_theta ?? 0,
+    finalTheta: d.overall_theta ?? trend[trend.length - 1] ?? d.final_avg_theta ?? 0,
+    growth: +(d.overall_theta_improvement ?? d.theta_improvement ?? 0).toFixed(2),
     abilityScore: +(d.percentage ?? 0).toFixed(2),
-    mastery: masteryToneOf(d.mastery_band),
+    mastery: masteryToneOf(d.mastery_band || d.mastery_level),
     correctCount: d.correct_answered_count ?? 0,
     wrongCount: d.wrong_answered_count ?? 0,
     servedCount: d.total_questions_count ?? 0,
@@ -296,6 +314,9 @@ const mapComputed = (d: ResultsDTO): AdaResultsComputed => {
       diff: DIFF_LABEL[t.difficulty_level ?? 0] ?? '—',
     })),
     integrityAvailable: !!d.integrity && d.integrity.status !== 'not_available',
+    grade: d.grade_achieved?.trim() || null,
+    learningEfficiency:
+      typeof d.learning_efficiency === 'number' ? Math.round(d.learning_efficiency) : null,
   };
 };
 
@@ -341,6 +362,9 @@ export const adaptiveResultsApi = {
               answer: opts.findIndex((o) => o.is_answer === 1),
               picked: pickedIdx >= 0 ? pickedIdx : null,
               sol: q.solution ?? '',
+              qImg: q.question_img || undefined,
+              optionImgs: opts.map((o) => o.option_img || undefined),
+              solImg: q.solution_image || undefined,
             };
           }),
         ),

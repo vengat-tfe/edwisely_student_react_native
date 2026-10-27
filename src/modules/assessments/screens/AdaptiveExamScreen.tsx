@@ -4,7 +4,16 @@
 // keep the prototype look; difficulty is not exposed per-question (the fallback badge and
 // topic replace the mock difficulty pill).
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  AppState,
+  BackHandler,
+  Image,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -35,7 +44,7 @@ import { useAppSelector } from '@store/hooks';
 
 import { PrimaryButton } from '../components';
 import { Icon } from '../Icons';
-import { isRichContent, RichText } from '../RichContent';
+import { ImageViewer, isRichContent, RichText } from '../RichContent';
 import { useAdaptiveRunner, type AdaptiveSubmitReasonKey } from '../hooks/useAdaptiveRunner';
 import {
   appendAdpProctorLog,
@@ -83,6 +92,8 @@ export const AdaptiveExamScreen = (): JSX.Element => {
 
   const testId = params?.testId ?? 0;
   const runner = useAdaptiveRunner(testId);
+  const runnerRef = useRef(runner);
+  runnerRef.current = runner;
   const meta = runner.init.data;
   const current = runner.current;
   // getTest can return 200 "No questions available yet" with an empty questions[] (the bank isn't
@@ -94,6 +105,7 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   const [secs, setSecs] = useState<number | null>(null);
   // 'end' = End-test confirm · 'done' = "Questions completed" (engine/fallback bank exhausted).
   const [sheet, setSheet] = useState<'end' | 'done' | null>(null);
+  const [viewer, setViewer] = useState<string | null>(null); // full-screen image (question/option)
   const finishingRef = useRef(false);
   // `finishingRef` doubles as the guard's isExamEnding (skip re-pinning while submitting/navigating).
   const isExamEnding = useCallback(() => finishingRef.current, []);
@@ -351,6 +363,36 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     showToast(note);
     void submitRef.current(trigger);
   }, []);
+
+  // ⚠️ PLATFORM: Android-only — hardware/gesture back. Never leave the test silently: close an
+  // open image / sheet first, otherwise open the End-test confirm (mirrors ObjectiveExamScreen).
+  // iOS has no hardware back, and swipe-back is disabled on this stack (routes.tsx).
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (finishingRef.current) return false; // already submitting/leaving → let it proceed
+      if (viewer) setViewer(null);
+      else if (sheet) setSheet(null);
+      else setSheet('end');
+      return true;
+    });
+    return () => sub.remove();
+  }, [sheet, viewer]);
+
+  // Left mid-test WITHOUT a submit (handoff Flow 13) — the screen is being removed by any other
+  // navigation (a push-notification jump, a stack reset…). Silent auto-submit as an interruption
+  // (type 2). Uses `beforeRemove`, not an unmount cleanup, so a dev Fast Refresh never submits.
+  // Skipped once finishing (our own replace → Submitted) and before the first question showed.
+  const startedRef = useRef(false);
+  if (current) startedRef.current = true;
+  useEffect(
+    () =>
+      navigation.addListener('beforeRemove', () => {
+        if (finishingRef.current || !startedRef.current) return;
+        finishingRef.current = true;
+        void runnerRef.current.finalSubmit('interruption');
+      }),
+    [navigation],
+  );
 
   // "Questions completed" — open once each time the engine (or the fallback bank) runs dry at the
   // frontier. Review → back to Q1 (Prev/Next as usual); Submit → manual final submission.
@@ -632,6 +674,23 @@ export const AdaptiveExamScreen = (): JSX.Element => {
           ) : (
             <Text style={styles.qText}>{current.name}</Text>
           )}
+          {/* question image (below the question) — tap to view full-screen */}
+          {current.questionImg ? (
+            <Touchable
+              accessibilityLabel="View question image"
+              onPress={() => setViewer(current.questionImg ?? null)}
+              style={styles.qImageWrap}
+            >
+              <Image
+                source={{ uri: current.questionImg }}
+                style={styles.qImage}
+                resizeMode="contain"
+              />
+            </Touchable>
+          ) : null}
+          {current.fieldType === 2 ? (
+            <Text style={styles.msqHint}>Select all that apply</Text>
+          ) : null}
 
           <View style={{ gap: 10 }}>
             {current.options.map((opt, k) => {
@@ -665,6 +724,16 @@ export const AdaptiveExamScreen = (): JSX.Element => {
                   ) : (
                     <Text style={styles.optText}>{opt.name}</Text>
                   )}
+                  {/* option image (to the right) — tap to view full-screen */}
+                  {opt.img ? (
+                    <Touchable
+                      accessibilityLabel="View option image"
+                      onPress={() => setViewer(opt.img ?? null)}
+                      style={styles.optThumbWrap}
+                    >
+                      <Image source={{ uri: opt.img }} style={styles.optThumb} resizeMode="cover" />
+                    </Touchable>
+                  ) : null}
                 </Touchable>
               );
             })}
@@ -709,6 +778,8 @@ export const AdaptiveExamScreen = (): JSX.Element => {
             </View>
           </View>
         </View>
+
+        {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
 
         {/* ── end confirm ── */}
         {sheet === 'end' ? (
@@ -960,6 +1031,19 @@ const styles = StyleSheet.create({
   },
   optLetterText: { fontFamily: FONTS.monoBold, fontSize: 12.5 },
   optText: { flex: 1, fontSize: 14.5, color: T.ink, lineHeight: 21, paddingTop: 2 },
+  // Same image boxes as ObjectiveExamScreen — FIXED sizes so a load never reflows the page.
+  qImageWrap: {
+    marginBottom: 18,
+    borderRadius: 10,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  qImage: { width: '100%', height: 200 },
+  optThumbWrap: { marginLeft: 4 },
+  optThumb: { width: 46, height: 46, borderRadius: 8, backgroundColor: T.surfaceAlt },
+  msqHint: { fontSize: 12, color: T.muted, fontFamily: FONTS.sansMedium, marginBottom: 10 },
   hintRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 18 },
   hintText: { fontSize: 11, color: T.mutedSoft, fontFamily: FONTS.mono },
   footer: {
