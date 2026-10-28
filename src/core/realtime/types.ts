@@ -23,7 +23,8 @@ export type SubScope = 'activity' | 'student' | 'feature' | 'ticket' | 'group';
  */
 export interface SubIntent {
   /** Required for every scope EXCEPT 'ticket' (judge0 has a fixed namespace). */
-  featureId?: number;
+  // 'mentoring' is a literal namespace, not a numeric features.id row.
+  featureId?: number | string;
   scope: SubScope;
   activityId?: number; // required for scope 'activity' | 'student'
   studentId?: number; // required for scope 'student'
@@ -32,7 +33,7 @@ export interface SubIntent {
 
 /** The event envelope every publication carries (handoff §5). */
 export interface RealtimeEnvelope<P = unknown> {
-  event_id: string; // dedupe key
+  event_id: string; // dedupe key — may be ABSENT on some frames (e.g. `schedule_updated`)
   type: string; // branch your handler on this
   entity_id?: string;
   ts?: number; // unix seconds
@@ -56,6 +57,15 @@ export interface SubscriptionHandlers<P = unknown> {
    * subscription — so read the REST status once here. Do NOT poll from this.
    */
   onSubscribed?: () => void;
+  /**
+   * Live presence on this channel (Centrifugo native presence): the de-duplicated list of `user`
+   * ids subscribed RIGHT NOW — one person on two devices counts once. Fires with a fresh snapshot
+   * after every (re)subscribe, then again on every join / leave. Being subscribed IS being present
+   * (nothing to join/leave explicitly). Optional and additive: only screens that pass it trigger
+   * the snapshot call; on a channel without presence enabled the snapshot fails (logged) and this
+   * simply never fires.
+   */
+  onPresence?: (userIds: string[]) => void;
   onError?: (err: unknown) => void;
 }
 

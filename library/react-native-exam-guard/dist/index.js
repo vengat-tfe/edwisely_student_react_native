@@ -57,6 +57,7 @@ __export(index_exports, {
   requestDndAccess: () => requestDndAccess,
   requestExamAdmin: () => requestExamAdmin,
   runPreFlightCheck: () => runPreFlightCheck,
+  setScreenCaptureBlocked: () => setScreenCaptureBlocked,
   useExamSession: () => useExamSession,
   violationBus: () => violationBus
 });
@@ -1242,12 +1243,16 @@ var KioskGuard = class {
     });
   }
   engage() {
-    var _a, _b;
+    var _a, _b, _c, _d;
     if (this.stopped || ((_b = (_a = this.config).isExamEnding) == null ? void 0 : _b.call(_a))) return;
     const now = Date.now();
     if (now - this.lastEngageAt < ENGAGE_COOLDOWN_MS) return;
     this.lastEngageAt = now;
     if (ExamGuardNative10 == null ? void 0 : ExamGuardNative10.enterKioskModeWithAdmin) {
+      try {
+        (_d = (_c = this.config).onKioskPrompt) == null ? void 0 : _d.call(_c);
+      } catch (e) {
+      }
       ExamGuardNative10.enterKioskModeWithAdmin();
     }
   }
@@ -1951,5 +1956,13 @@ function onGuidedAccessChange(listener) {
     return () => {
     };
   }
+}
+
+// src/utils/screenCapture.ts
+var import_react_native18 = require("react-native");
+var { ExamGuardNative: ExamGuardNative16 } = import_react_native18.NativeModules;
+function setScreenCaptureBlocked(blocked) {
+  var _a;
+  (_a = ExamGuardNative16 == null ? void 0 : ExamGuardNative16.enableSecureWindow) == null ? void 0 : _a.call(ExamGuardNative16, blocked);
 }
 //# sourceMappingURL=index.js.map

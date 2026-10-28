@@ -251,8 +251,12 @@ in `RootNavigator` (`useRealtimeLifecycle`) off "authenticated + foreground" —
   talked to `app_socket.py` at `/app-socket/socket.io`; that stack was DELETED backend-side and
   404s on production, so case-study realtime had silently been dead. It now uses
   `useRealtimeSubscription({ featureId: 34, scope: 'group', activityId: groupId })`. **Both**
-  `centrifuge` and `socket.io-client` are ESLint-banned inside `src/modules`. Still outstanding:
-  native presence (the "in the room" green dots are hard-coded on) — see `REALTIME.md`.
+  `centrifuge` and `socket.io-client` are ESLint-banned inside `src/modules`. Its presence is
+  wired through the seam's `onPresence` handler (`REALTIME.md` → "Presence"), but the "in the room"
+  dots are TEMPORARILY forced green (CS-36) until live presence is confirmed on-device.
+  **Case study does NOT poll** (2026-10-07 — the polls spiked prod DB CPU to 90%): faculty close =
+  `assessment_closed`, report ready = `live` `*_report_generated`, schedule edits = `schedule_updated`
+  on the personal `notify:` channel. Don't re-add a `setInterval` refetch — `REALTIME.md` → "Case study".
 - Missing a client method? EXTEND the seam (`types.ts` interface → `client.ts`), don't reach around it.
 - Pure-JS dep (no native) → JS-only change, no rebuild. Full contract + usage: **`REALTIME.md`**.
 

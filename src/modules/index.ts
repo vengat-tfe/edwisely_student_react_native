@@ -26,6 +26,7 @@ import gocodeModule from '@modules/gocode';
 import liveInteractiveTeachingModule from '@modules/live-interactive-teaching';
 import helpModule from '@modules/help';
 import liveSurveyModule from '@modules/live-survey';
+import mentoringModule from '@modules/mentoring';
 import outcomesModule from '@modules/outcomes';
 import personalityModule from '@modules/personality';
 import plannerModule from '@modules/planner';
@@ -66,6 +67,7 @@ export const ALL_MODULES: ModuleDefinition[] = [
   helpModule,
   practiceTestsModule,
   liveSurveyModule,
+  mentoringModule,
   discussionsModule,
   stuCuriosityAssessmentModule,
   feedbackModule,

@@ -30,6 +30,7 @@ import type { SubjectiveStackParamList } from '@modules/subjective';
 import type { TimetableStackParamList } from '@modules/timetable';
 import type { GoCodeStackParamList } from '@modules/gocode';
 import type { HelpStackParamList } from '@modules/help';
+import type { MentoringStackParamList } from '@modules/mentoring';
 
 export type RootStackParamList = {
   auth: NavigatorScreenParams<AuthStackParamList>;
@@ -54,6 +55,7 @@ export type RootStackParamList = {
   attendance: NavigatorScreenParams<AttendanceStackParamList>;
   gocode: NavigatorScreenParams<GoCodeStackParamList>;
   help: NavigatorScreenParams<HelpStackParamList>;
+  mentoring: NavigatorScreenParams<MentoringStackParamList>;
   discussions: NavigatorScreenParams<DiscussionsStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
   'stu-curiosity-assessment': NavigatorScreenParams<StuCuriosityAssessmentStackParamList>;

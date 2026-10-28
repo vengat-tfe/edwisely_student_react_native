@@ -8,6 +8,7 @@ import { Keyboard, StyleSheet, Text, TextInput, View } from 'react-native';
 import { DateTimeModal, Touchable } from '@core/components';
 import { ensureOnline, hideLoader, showLoader, showToast } from '@core/utils';
 import { plannerApi } from '@modules/planner';
+import type { CodingCardVM } from '@modules/challenges';
 
 import { GradientFill, HexDecor, SubHead } from './primitives';
 import { dashboardKeys } from '../hooks/useDashboard';
@@ -118,13 +119,29 @@ export const ChallengeSection = ({
   challenge,
   go,
   onSolve,
+  coding,
+  codingEnabled,
+  onSolveCoding,
 }: {
   challenge: ChallengesDeck;
   go: Go;
   // "Solve now" → open the daily question directly (not the challenges hub).
   onSolve?: () => void;
+  /** The weekly coding challenge, or null when the college has no coding flow / nothing
+   *  is assigned. Deliberately NOT `challenge.coding`: that comes from this section's own
+   *  payload, which carries no id to navigate with and still advertises the pre-handoff
+   *  80 XP. This one comes from the challenges module's own endpoint. */
+  coding?: CodingCardVM | null;
+  /** The college has the coding flow at all (`coding_enabled`). Decides whether the
+   *  Coding TAB exists; `coding` being null then only decides what's inside it. */
+  codingEnabled?: boolean;
+  onSolveCoding?: (codingChallengeId: number) => void;
 }): JSX.Element => {
-  // Single "Question of the day" card — the aptitude / daily question (matches web).
+  // Aptitude (daily) · Coding (weekly), the tab bar restored. Without the coding flow
+  // this collapses back to the single daily card the section has shown since 0a18c20.
+  const [active, setActive] = useState<'aptitude' | 'coding'>('aptitude');
+  const showTabs = codingEnabled === true;
+  const tab = showTabs ? active : 'aptitude';
   const q: ChallengeTab = challenge.aptitude;
   const noun = q.frequency === 'weekly' ? 'challenge' : 'question';
   const every = q.frequency === 'weekly' ? 'week' : 'day';
@@ -132,44 +149,140 @@ export const ChallengeSection = ({
     <View>
       <SubHead label="Challenges" action="All challenges" onAction={() => go('challenges')} />
       <View style={[styles.card, { overflow: 'hidden' }]}>
-        <View style={styles.chEyebrowBar}>
-          <Text style={styles.chEyebrowText}>{qodLabel(q.frequency)}</Text>
-        </View>
-        {q.hasQuestion ? (
-          <View style={styles.chCardBody}>
-            <View style={styles.chChipRow}>
-              {q.badge ? (
-                <View style={styles.chDiffChip}>
-                  <Text style={styles.chDiffText}>{q.badge}</Text>
-                </View>
-              ) : null}
-              {/* XP chip only when the API actually sends an XP reward (> 0) — it defaults to 0
-                  when omitted, and "+0 XP" shouldn't be shown. */}
-              {q.xp > 0 ? (
-                <View style={styles.chXpChip}>
-                  <Icon.zap size={12} color={C.orange.solid} />
-                  <Text style={styles.chXpText}>+{q.xp} XP</Text>
-                </View>
-              ) : null}
-            </View>
-            <Text style={styles.chQuestion}>{q.title}</Text>
-            <Touchable
-              accessibilityLabel={q.answered ? 'Solved' : 'Solve now'}
-              onPress={() => (onSolve ? onSolve() : go('challenges', 'Opening challenge'))}
-              style={[styles.chSolveBtn, q.answered ? { backgroundColor: C.orange.ink } : null]}
-            >
-              <Icon.target size={16} color={inkOn(C.orange.solid)} />
-              <Text style={styles.chSolveText}>{q.answered ? 'Solved' : 'Solve now'}</Text>
-            </Touchable>
-            <Text style={styles.chFooter}>
-              A fresh {q.label.toLowerCase()} {noun} every {every}
-            </Text>
+        {showTabs ? (
+          <View style={styles.chTabs}>
+            {(
+              [
+                { key: 'aptitude', label: q.label || 'Aptitude', freq: 'DAILY', icon: 'target' },
+                { key: 'coding', label: 'Coding', freq: 'WEEKLY', icon: 'code' },
+              ] as const
+            ).map(({ key, label, freq, icon }) => {
+              const on = key === tab;
+              const TabIcon = Icon[icon];
+              return (
+                <Touchable
+                  key={key}
+                  accessibilityLabel={label}
+                  onPress={() => setActive(key)}
+                  style={[styles.chTab, on ? styles.chTabActive : null]}
+                >
+                  <View style={styles.chTabTop}>
+                    <TabIcon size={14} color={on ? C.teal.ink : T.muted} />
+                    <Text style={[styles.chTabLabel, { color: on ? T.ink : T.muted }]}>
+                      {label}
+                    </Text>
+                  </View>
+                  <Text style={styles.chTabFreq}>{freq}</Text>
+                </Touchable>
+              );
+            })}
           </View>
+        ) : null}
+
+        {tab === 'coding' ? (
+          <CodingTabBody coding={coding ?? null} onSolve={onSolveCoding} />
         ) : (
-          <Text style={styles.chEmpty}>{emptyCopy(q.frequency)}</Text>
+          <>
+            <View style={styles.chEyebrowBar}>
+              <Text style={styles.chEyebrowText}>{qodLabel(q.frequency)}</Text>
+            </View>
+            {q.hasQuestion ? (
+              <View style={styles.chCardBody}>
+                <View style={styles.chChipRow}>
+                  {q.badge ? (
+                    <View style={styles.chDiffChip}>
+                      <Text style={styles.chDiffText}>{q.badge}</Text>
+                    </View>
+                  ) : null}
+                  {/* XP chip only when the API actually sends an XP reward (> 0) — it defaults to 0
+                  when omitted, and "+0 XP" shouldn't be shown. */}
+                  {q.xp > 0 ? (
+                    <View style={styles.chXpChip}>
+                      <Icon.zap size={12} color={C.orange.solid} />
+                      <Text style={styles.chXpText}>+{q.xp} XP</Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={styles.chQuestion}>{q.title}</Text>
+                <Touchable
+                  accessibilityLabel={q.answered ? 'Solved' : 'Solve now'}
+                  onPress={() => (onSolve ? onSolve() : go('challenges', 'Opening challenge'))}
+                  style={[styles.chSolveBtn, q.answered ? { backgroundColor: C.orange.ink } : null]}
+                >
+                  <Icon.target size={16} color={inkOn(C.orange.solid)} />
+                  <Text style={styles.chSolveText}>{q.answered ? 'Solved' : 'Solve now'}</Text>
+                </Touchable>
+                <Text style={styles.chFooter}>
+                  A fresh {q.label.toLowerCase()} {noun} every {every}
+                </Text>
+              </View>
+            ) : (
+              <Text style={styles.chEmpty}>{emptyCopy(q.frequency)}</Text>
+            )}
+          </>
         )}
       </View>
     </View>
+  );
+};
+
+/** The Coding tab's contents. Driven by the CHALLENGES module's payload, not this
+ *  section's own `challenge.coding` — that one carries no assignment id to open and
+ *  still reports the pre-handoff 80 XP. */
+const CodingTabBody = ({
+  coding,
+  onSolve,
+}: {
+  coding: CodingCardVM | null;
+  onSolve?: (codingChallengeId: number) => void;
+}): JSX.Element => {
+  if (!coding) {
+    return <Text style={styles.chEmpty}>No coding challenge assigned right now.</Text>;
+  }
+  return (
+    <>
+      <View style={[styles.chEyebrowBar, { backgroundColor: C.teal.soft }]}>
+        <Text style={[styles.chEyebrowText, { color: C.teal.ink }]}>WEEKLY CODING CHALLENGE</Text>
+      </View>
+      <View style={styles.chCardBody}>
+        <View style={styles.chChipRow}>
+          {coding.xp > 0 ? (
+            <View style={[styles.chXpChip, { backgroundColor: C.teal.soft }]}>
+              <Icon.zap size={12} color={C.teal.solid} />
+              <Text style={[styles.chXpText, { color: C.teal.ink }]}>+{coding.xp} XP</Text>
+            </View>
+          ) : null}
+          {coding.daysLeft != null ? (
+            <View style={styles.chDiffChip}>
+              <Text style={styles.chDiffText}>
+                {coding.daysLeft} day{coding.daysLeft === 1 ? '' : 's'} left
+              </Text>
+            </View>
+          ) : null}
+          {coding.streak > 0 ? (
+            <View style={styles.chDiffChip}>
+              <Text style={styles.chDiffText}>{coding.streak}-week streak</Text>
+            </View>
+          ) : null}
+        </View>
+        <Text style={styles.chQuestion}>{coding.title || coding.topic}</Text>
+        <Touchable
+          accessibilityLabel={coding.isAttempted ? 'View submission' : 'Solve now'}
+          onPress={() => onSolve?.(coding.id)}
+          style={[
+            styles.chSolveBtn,
+            { backgroundColor: coding.isAttempted ? C.teal.ink : C.teal.solid },
+          ]}
+        >
+          <Icon.code size={16} color={inkOn(C.teal.solid)} />
+          <Text style={[styles.chSolveText, { color: inkOn(C.teal.solid) }]}>
+            {/* One graded submit per challenge — an attempted one opens read-only. */}
+            {coding.isAttempted ? 'View submission' : 'Solve now'}
+          </Text>
+        </Touchable>
+        <Text style={styles.chFooter}>A fresh coding challenge every week</Text>
+      </View>
+    </>
   );
 };
 
@@ -713,6 +826,21 @@ const styles = StyleSheet.create({
   },
   solveText: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: inkOn(C.teal.solid) },
   // challenge — single "Question of the day" card
+  // challenge tabs (Aptitude/Coding) — restored; deleted in 0a18c20 when the section
+  // was collapsed to a single daily card.
+  chTabs: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: T.line },
+  chTab: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 3,
+    paddingVertical: 12,
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
+  },
+  chTabActive: { borderBottomColor: C.teal.solid, backgroundColor: `${C.teal.solid}0D` },
+  chTabTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  chTabLabel: { fontSize: 13.5, fontFamily: FONTS.sansBold },
+  chTabFreq: { fontSize: 9, fontFamily: FONTS.monoBold, color: T.mutedSoft, letterSpacing: 0.5 },
   chEyebrowBar: { backgroundColor: C.orange.soft, paddingVertical: 12, paddingHorizontal: 16 },
   chEyebrowText: {
     fontSize: 11,

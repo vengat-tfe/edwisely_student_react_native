@@ -26,6 +26,11 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 export const request = async <TResponse>(config: AxiosRequestConfig): Promise<TResponse> => {
   const isAction = ACTION_METHODS.has((config.method ?? 'GET').toUpperCase());
+  // `silentOffline` opts a background/telemetry POST out of the offline ALERT only (it still
+  // aborts and throws, so the caller can queue it) — see the flag's doc in client.ts. It must
+  // NOT change `isAction` itself: that also gates the no-retry-on-timeout rule, and retrying a
+  // timed-out POST would double-write (here: duplicate proctor rows in the faculty log).
+  const alertsOffline = isAction && config.silentOffline !== true;
 
   // Block every call while offline so nothing silently hangs/half-runs. Action calls also
   // alert the user; the thrown offlineError flows through normal error handling so loaders
@@ -36,7 +41,7 @@ export const request = async <TResponse>(config: AxiosRequestConfig): Promise<TR
   // requests. A connected-but-no-WAN case falls through and is classified AFTER it fails
   // (see normalizeError).
   if (!net.isConnected) {
-    if (isAction) showOfflineAlert();
+    if (alertsOffline) showOfflineAlert();
     throw offlineError();
   }
 
@@ -67,7 +72,7 @@ export const request = async <TResponse>(config: AxiosRequestConfig): Promise<TR
       // request still failed offline. Alert on an ACTION here so the user gets the "no internet"
       // message, exactly like the pre-request block, instead of a generic "something went wrong"
       // (the global handler intentionally stays quiet on offline to avoid double-popups).
-      if (isOfflineError(normalized) && isAction) {
+      if (isOfflineError(normalized) && alertsOffline) {
         showOfflineAlert();
       }
       throw normalized;

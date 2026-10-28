@@ -72,7 +72,7 @@ const GROUPS: NavGroup[] = [
       { label: 'Live class', icon: Icon.video, k: 'live-class', m: soon('Live class') },
       { label: 'Projects', icon: Icon.grid, k: 'projects' },
       { label: 'Play & Learn', icon: Icon.play, k: 'play', m: soon('Play & Learn') },
-      { label: 'Mentorship', icon: Icon.users, k: 'mentorship', m: soon('Mentorship') },
+      { label: 'Mentoring', icon: Icon.users, k: 'mentoring' },
       { label: 'Feedbacks', icon: Icon.smile, k: 'feedbacks' },
     ],
   },

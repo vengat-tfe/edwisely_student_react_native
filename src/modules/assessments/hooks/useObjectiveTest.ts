@@ -5,7 +5,8 @@
 // Marks are server-evaluated; timetaken here is telemetry. Per-answer saves upsert,
 // and the final submit re-sends EVERY answered question (idempotent), so a failed
 // mid-test save is naturally recovered at submit — no separate Redux queue needed.
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { AppState } from 'react-native';
 import { useMutation, useQuery } from '@tanstack/react-query';
 
 import { ApiError, isOfflineError } from '@core/api';
@@ -73,16 +74,51 @@ export const objErrorMessage = (e: unknown): string => {
   return 'Something went wrong. Please try again.';
 };
 
+/**
+ * Is this attempt already FINAL on the server — submitted from another device (the same student
+ * also open on web), or closed by the deadline/faculty?
+ *
+ * Retrying can never succeed, so the exam screen must land on the Submitted screen instead of
+ * showing "Could not submit the test. Please try again." It used to treat every failure as
+ * retryable, which TRAPPED a student who had submitted from web: the alert returned every time,
+ * and because the screen never navigated away the exam guard never unmounted — so the phone
+ * stayed PINNED and back just reopened the exam (reported from QA).
+ *
+ * 409 is the backend's signal here ("Test is already submitted!" / "Test is already closed!");
+ * the message check is a backstop in case it ever arrives with a different status.
+ */
+export const isAlreadyFinalised = (e: unknown): boolean => {
+  if (!(e instanceof ApiError)) return false;
+  if (e.status === 409) return true;
+  const m = objErrorMessage(e).toLowerCase();
+  return m.includes('already submitted') || m.includes('already closed');
+};
+
 // ── time helpers ─────────────────────────────────────────────────────────────
 const pad = (n: number): string => String(n).padStart(2, '0');
 const stamp = (d: Date): string =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
   `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 
+/**
+ * Per-question timing.
+ *
+ * ⚠️ The server SUMS `total_timetaken` across every call, so each payload must carry the time
+ * NOT YET REPORTED — a DELTA, never a running total. Sending the cumulative figure (what this
+ * did before) meant a question visited 3 times was reported as 10 → 30 → 60 → 60 and stored as
+ * 160s for 60s of real reading; the more a student revisited, the worse it got. Matches the web
+ * client, which posts one interval per question-leave.
+ */
 interface Timing {
   startedAt: Map<number, string>; // question_id → first-seen timestamp
-  accum: Map<number, number>; // question_id → accumulated seconds (closed intervals)
-  intervals: Map<number, [string, string, number][]>; // closed [start,end,secs]
+  /** Closed intervals not yet handed to the server, per question.
+   *
+   *  A payload TAKES its intervals out of here as it is built, and they are pushed back only if
+   *  the request never reaches the server (offline, or a failed POST) — so time is never lost
+   *  and never sent twice. Holding them until a save SUCCEEDED raced: two saves for the same
+   *  question in flight together (fast back-and-forth navigation) both carried the first
+   *  interval, and the server SUMS, so it was counted twice — QA saw the timer double. */
+  pending: Map<number, [string, string, number][]>;
   activeId: number | null;
   enterAt: Date | null;
 }
@@ -108,22 +144,29 @@ export const useObjectiveExam = (testId: number) => {
 
   const t = useRef<Timing>({
     startedAt: new Map(),
-    accum: new Map(),
-    intervals: new Map(),
+    pending: new Map(),
     activeId: null,
     enterAt: null,
   }).current;
 
-  // Close the currently-open interval into the accumulator.
+  // Close the currently-open interval into this question's PENDING (unreported) list.
+  //
+  // A ZERO-length interval is discarded, not banked as 1s. `buildAnswer` reopens the stopwatch
+  // after saving ("so time keeps counting" — correct when the student STAYS, e.g. Clear response),
+  // but `goq` saves and then navigates, so the reopened interval is closed microseconds later by
+  // `enterQuestion`. Flooring that to 1s added a fabricated second to EVERY question visit — which
+  // is why a question merely skimmed past recorded 0:01, and why heavy revisiting compounded it.
+  // A genuine visit of half a second or more still rounds up to 1s.
   const flush = useCallback((): void => {
     if (t.activeId == null || !t.enterAt) return;
     const now = new Date();
-    const secs = Math.max(1, Math.round((now.getTime() - t.enterAt.getTime()) / 1000));
-    const list = t.intervals.get(t.activeId) ?? [];
-    list.push([stamp(t.enterAt), stamp(now), secs]);
-    t.intervals.set(t.activeId, list);
-    t.accum.set(t.activeId, (t.accum.get(t.activeId) ?? 0) + secs);
-    t.enterAt = null;
+    const enteredAt = t.enterAt;
+    t.enterAt = null; // stopwatch closed either way — never leave it open on an early return
+    const secs = Math.round((now.getTime() - enteredAt.getTime()) / 1000);
+    if (secs <= 0) return; // nothing really elapsed — don't invent a second
+    const list = t.pending.get(t.activeId) ?? [];
+    list.push([stamp(enteredAt), stamp(now), secs]);
+    t.pending.set(t.activeId, list);
   }, [t]);
 
   // Make a question active (starts its interval). Call when the question is shown.
@@ -138,6 +181,32 @@ export const useObjectiveExam = (testId: number) => {
     [t, flush],
   );
 
+  // PAUSE the per-question stopwatch while the app isn't in the foreground, and resume it on the
+  // SAME question when it comes back.
+  //
+  // The interval is a wall-clock delta, so without this the whole background period lands on
+  // whichever question happened to be active: a student who answers a phone call mid-exam banked
+  // the entire call onto one question (observed in QA — a single question read 59 minutes on a
+  // 30-minute exam, and that attempt totalled 90 minutes across two answers).
+  //
+  // This mirrors what the exam COUNTDOWN already does (ObjectiveExamScreen stamps the leave and
+  // subtracts the away seconds on return) — the two were inconsistent, with the same background
+  // window subtracted from the exam clock and added to the question timer.
+  //
+  // Any non-'active' state pauses: Android background, and on iOS 'inactive' too (app switcher,
+  // notification shade, an incoming-call banner). iOS fires inactive→background, and the second
+  // transition is a no-op because `flush` already closed the stopwatch.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s !== 'active') {
+        flush(); // bank what was genuinely spent, then stop counting
+      } else if (t.activeId != null && !t.enterAt) {
+        t.enterAt = new Date(); // back in the foreground — resume the same question
+      }
+    });
+    return () => sub.remove();
+  }, [t, flush]);
+
   // Build an API-3 answer payload for a question. `index` null ⇒ cleared answer.
   const buildAnswer = useCallback(
     (
@@ -148,13 +217,25 @@ export const useObjectiveExam = (testId: number) => {
     ): ObjAnswerPayload => {
       flush(); // close current interval so timetaken/total are up to date
       const optionId = index != null ? q.options[index]?.id : undefined;
+      // Time NOT YET REPORTED for this question — the server SUMS what we send (see Timing).
+      // Shape matches the web client exactly: ONE flat triple [start, end, secs], as a real
+      // array (we used to send a JSON *string* of nested arrays, which is why `timetaken` came
+      // back null in DynamoDB). Normally there's exactly one unsent interval — the visit just
+      // ended; several only pile up when a save was skipped offline or failed, and they're
+      // merged into one span whose `secs` is still exact.
+      const unsent = t.pending.get(q.id) ?? [];
+      const secs = unsent.reduce((n, iv) => n + iv[2], 0);
+      const span: ObjAnswerPayload['timetaken'] = unsent.length
+        ? [unsent[0]![0], unsent[unsent.length - 1]![1], secs]
+        : [];
+      t.pending.delete(q.id); // taken for this report; restoreTime puts them back if it fails
       const payload: ObjAnswerPayload = {
         question_id: q.id,
         question_option_id: optionId != null ? [optionId] : [],
         field_type: q.fieldType,
         option_order: 0, // MCQ (ordering questions would send 1)
-        total_timetaken: t.accum.get(q.id) ?? 0,
-        timetaken: JSON.stringify(t.intervals.get(q.id) ?? []),
+        total_timetaken: secs,
+        timetaken: span,
         action_type: actionType,
         internet_speed: 0,
         screenshot: 0,
@@ -169,14 +250,36 @@ export const useObjectiveExam = (testId: number) => {
     [t, flush],
   );
 
-  // Background per-answer save: fire-and-forget, no popup. Skipped while offline (the
-  // answer stays in the screen's local state and is re-sent in the final submission).
+  /** Push a payload's time back into `pending` because the request never reached the server.
+   *  Rebuilt from the payload itself, so nothing has to be remembered about what it carried —
+   *  and it goes to the FRONT, keeping the intervals in the order they happened. */
+  const restoreTime = useCallback(
+    (payload: ObjAnswerPayload): void => {
+      const [start, end, secs] = payload.timetaken;
+      if (typeof start !== 'string' || typeof end !== 'string' || typeof secs !== 'number') return;
+      if (secs <= 0) return;
+      const list = t.pending.get(payload.question_id) ?? [];
+      list.unshift([start, end, secs]);
+      t.pending.set(payload.question_id, list);
+    },
+    [t],
+  );
+
+  // Background per-answer save: fire-and-forget, no popup. Skipped while offline (the answer
+  // stays in the screen's local state and is re-sent in the final submission).
+  //
+  // Offline or a failed POST puts the time BACK, so it rides along with the next report instead
+  // of being lost. Since the server SUMS what it receives, the time must leave `pending` exactly
+  // once — taken when the payload is built, returned only if the request didn't happen.
   const saveAnswer = useCallback(
     (payload: ObjAnswerPayload): void => {
-      if (!isOnline()) return;
-      void objectiveApi.saveAnswer(testId, payload).catch(() => {});
+      if (!isOnline()) {
+        restoreTime(payload);
+        return;
+      }
+      void objectiveApi.saveAnswer(testId, payload).catch(() => restoreTime(payload));
     },
-    [testId],
+    [testId, restoreTime],
   );
 
   // Final submission — the screen awaits this and shows its own loader/alert, so the
@@ -192,7 +295,10 @@ export const useObjectiveExam = (testId: number) => {
     // Datadog custom actions — support/debug signal for exam submission outcomes. Fire-and-forget
     // (the seam swallows); the screen still owns its own loader/alert UX via meta.silent above.
     onSuccess: () => datadog.rum.addAction('assessment.submit_succeeded', { test_id: testId }),
-    onError: (e) => {
+    onError: (e, vars) => {
+      // The submit carried each answer's unreported time and it didn't land — put it back, so a
+      // retry still reports it (the screen re-arms and lets the student submit again).
+      vars.answers.forEach(restoreTime);
       if (isOfflineError(e)) return; // offline is handled globally, not a real submit failure
       datadog.rum.addAction('assessment.submit_failed', {
         test_id: testId,

@@ -5,13 +5,13 @@
   "ios": {
     "bundleIdentifier": "com.edwisely.klu.collegestudent",
     "buildNumber": "1",
-    "version": "1.1",
+    "version": "1.2",
     "appStoreId": "6812854036"
   },
   "android": {
     "package": "kluai.collegestudent.edwisely.com",
-    "versionCode": 9,
-    "version": "2.1"
+    "versionCode": 10,
+    "version": "2.2"
   },
   "assets": {
     "icon": "./assets/icon.png",

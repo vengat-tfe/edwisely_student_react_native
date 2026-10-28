@@ -504,8 +504,14 @@ export interface ObjAnswerPayload {
   question_option_id: number[];
   field_type: number;
   option_order: number;
+  /** Seconds NOT YET REPORTED for this question — a DELTA, never a running total. The server
+   *  SUMS this across every call (confirmed with the backend), exactly as the web client relies
+   *  on: web posts one visit's time per question-leave. */
   total_timetaken: number;
-  timetaken: string; // JSON.stringify([[start,end,secs],...])
+  /** ONE flat interval `[start, end, secs]`, matching the web payload — a real array, not a
+   *  JSON string, and not nested. `[]` when this payload carries no new time (a question
+   *  re-sent at submit purely so an answer that never saved is recovered). */
+  timetaken: (string | number)[];
   action_type: number; // 1 Next · 2 Submit · 3 nav/timeout · 4 Prev
   internet_speed: number;
   screenshot: number;

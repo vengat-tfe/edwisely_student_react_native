@@ -24,6 +24,7 @@ import {
 // on this screen once the editor's keyboard had shown at least once.
 import { KeyboardController } from 'react-native-keyboard-controller';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
 import { ExamSessionGuard, useExamSession, type LockdownLostReason } from 'react-native-exam-guard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
@@ -32,6 +33,7 @@ import { useSelector } from 'react-redux';
 import {
   CodeMirrorEditor,
   EmptyState,
+  ExamCallOverlay,
   GuidedAccessExamMarker,
   GuidedAccessGuide,
   Loader,
@@ -41,6 +43,7 @@ import {
   type CodeMirrorEditorHandle,
   type CodeMirrorLanguage,
   type CodeMirrorTheme,
+  type ExamCallPhase,
   type FacultyEndedVariant,
 } from '@core/components';
 import { useTranslation } from '@core/i18n';
@@ -55,11 +58,9 @@ import { useCodingProctor, type ProctorReporter } from '../hooks/useCodingProcto
 import {
   JUDGE0_LANGUAGES,
   PROCTOR_AUTO_SUBMIT,
-  PROCTOR_FULLSCREEN_ENTERED,
-  PROCTOR_FULLSCREEN_EXITED,
   PROCTOR_MONITORING_STARTED,
-  PROCTOR_WINDOW_BLURRED,
-  PROCTOR_WINDOW_FOCUSED,
+  PROCTOR_PASTE_ATTEMPTED,
+  PROCTOR_TAB_HIDDEN,
   VIOLATION_PROCTOR,
   codingAssessmentApi,
   mapSubmitResult,
@@ -98,7 +99,7 @@ type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAsses
 // ─── sub-components (defined outside to avoid remounting on parent re-render) ─
 
 // Split by what each test's own proctoring_config can turn off — matches getTestDetails'
-// disable_tab_switch / disable_copy_paste flags (see ExamBanner below). Violations with
+// disable_tab_switch flag / open-book mode (see ExamBanner below). Violations with
 // no corresponding config flag (back button, screenshot, screen record) are always watched.
 const TAB_SWITCH_VIOLATIONS = new Set([
   'APP_BACKGROUNDED',
@@ -131,10 +132,22 @@ interface ExamBannerProps {
   // From getTestDetails' proctoring_config — a test can turn either of these off
   // (e.g. an open-book test disables tab-switch detection entirely).
   disableTabSwitch?: boolean;
-  disableCopyPaste?: boolean;
+  /** Paste is allowed (open book only) — the copy/paste warning is then not raised. */
+  allowCopyPaste?: boolean;
   /** recordProctorAction reporter (see useCodingProctor). Every SDK violation is logged
    *  through it — not just the banner-worthy ones. */
   report: ProctorReporter;
+  /** Counts a tab-switch violation against the test's `tab_switch_threshold` (and auto-submits
+   *  past it). Returns false when it was NOT a new switch — a second violation of the SAME
+   *  away-period (one Home press raises APP_BACKGROUNDED + HOME_BUTTON_PRESSED), or the test has
+   *  already ended — in which case nothing is logged, tracked or shown for it. */
+  onTabSwitch: (type: string) => boolean;
+  /** True once the attempt has ended (submit / leave / auto-submit / faculty end). */
+  isEnded: () => boolean;
+  /** Status-bar height. The banner is absolutely positioned, so it ignores the SafeAreaView's
+   *  padding — without this it sat under the status bar, which comes back after the phone is
+   *  locked and unlocked, and the warning was cut off. */
+  topInset: number;
 }
 
 const ExamBanner = ({
@@ -142,12 +155,16 @@ const ExamBanner = ({
   problemId,
   getTimeSpent,
   disableTabSwitch,
-  disableCopyPaste,
+  allowCopyPaste,
   report,
+  onTabSwitch,
+  isEnded,
+  topInset,
 }: ExamBannerProps) => {
   const { violations } = useExamSession();
   const [message, setMessage] = useState('');
-  const slideY = useRef(new Animated.Value(-80)).current;
+  // Parked well above the screen (the banner can wrap to two lines and sits below the inset).
+  const slideY = useRef(new Animated.Value(-240)).current;
   const lastViolId = useRef('');
   const dismissTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -178,37 +195,59 @@ const ExamBanner = ({
     };
   }, [disarmGrace]);
 
+  // How many of the session's violations have been handled. Every NEW violation is processed —
+  // not just the newest one: returning from another app raises several at once (backgrounded +
+  // unpinned + a 3 s detector poll), and looking only at the last one silently dropped the tab
+  // switch among them, so it was never counted toward the limit (Objective handles each one).
+  const handledCount = useRef(0);
   useEffect(() => {
-    if (!violations.length) return;
-    const latest = violations[violations.length - 1];
-    if (!latest) return;
-    if (latest.id === lastViolId.current) return;
-    const isTabSwitch = TAB_SWITCH_VIOLATIONS.has(latest.type);
-    const isCopyPaste = COPY_PASTE_VIOLATIONS.has(latest.type);
-    if (isTabSwitch && disableTabSwitch) return;
-    if (isCopyPaste && disableCopyPaste) return;
-    lastViolId.current = latest.id;
-    // Kiosk pin-prompt grace: don't treat the self-inflicted APP_BACKGROUNDED as a tab switch.
-    if (isTabSwitch && !armed.current) return;
+    if (violations.length < handledCount.current) handledCount.current = 0; // log was reset
+    const fresh = violations.slice(handledCount.current);
+    handledCount.current = violations.length;
+    let banner: string | null = null;
+    for (const latest of fresh) {
+      if (!latest || latest.id === lastViolId.current) continue;
+      const isTabSwitch = TAB_SWITCH_VIOLATIONS.has(latest.type);
+      const isCopyPaste = COPY_PASTE_VIOLATIONS.has(latest.type);
+      if (isTabSwitch && disableTabSwitch) continue;
+      if (isCopyPaste && allowCopyPaste) continue;
+      lastViolId.current = latest.id;
+      // The attempt is over (we're navigating away) — nothing more to log or count.
+      if (isEnded()) return;
+      // Phone calls are handled entirely by the screen's onCallStateChange (which tells a ringing
+      // call from an ANSWERED one) — same as objective, so the generic violation would double-log.
+      if (latest.type === 'PHONE_CALL_DETECTED') continue;
+      // Kiosk pin-prompt grace: don't treat the self-inflicted APP_BACKGROUNDED as a tab switch.
+      if (isTabSwitch && !armed.current) continue;
+      // ONE count per away-period, not one per violation: a single Home press raises several
+      // away-family violations, which used to be tracked as several tab switches. A duplicate is
+      // dropped here entirely — no proctor row, no trackActivity, no banner.
+      if (isTabSwitch && !onTabSwitch(latest.type)) continue;
 
-    // recordProctorAction — logged for EVERY violation the SDK raises, mapped onto the
-    // backend's proctoring_events catalog, not only the three families the banner watches. An
-    // external display or a screen-mirror attempt is exactly what faculty need in the log, and
-    // it used to be dropped here because it has no banner message. `null` in the map means the
-    // event is reported elsewhere (the away family → the screen's own AppState listener).
-    const proctorReport = VIOLATION_PROCTOR[latest.type];
-    if (proctorReport) report(proctorReport);
+      // recordProctorAction — logged for EVERY violation the SDK raises, mapped onto the
+      // backend's proctoring_events catalog, not only the three families the banner watches.
+      // `null` in the map means the event is reported elsewhere (the away family → the
+      // screen's own AppState listener).
+      const proctorReport = VIOLATION_PROCTOR[latest.type];
+      if (proctorReport) report(proctorReport);
 
-    // Everything below is the on-screen warning + activity tracking, which stay scoped to the
-    // violations this test is actually configured to police.
-    if (!isTabSwitch && !isCopyPaste && !ALWAYS_WATCHED_VIOLATIONS.has(latest.type)) return;
-    setMessage(VIOLATION_MESSAGES[latest.type] ?? 'Warning: Violation detected.');
+      // Everything below is the on-screen warning + activity tracking, which stay scoped to the
+      // violations this test is actually configured to police.
+      if (!isTabSwitch && !isCopyPaste && !ALWAYS_WATCHED_VIOLATIONS.has(latest.type)) continue;
+      banner = VIOLATION_MESSAGES[latest.type] ?? 'Warning: Violation detected.';
 
-    // API 3: fire-and-forget activity tracking — tab switch / exited test
-    // (action_type 2), so the faculty live monitor flips this student to "flagged".
-    codingAssessmentApi
-      .trackActivity({ testId, problemId, actionType: 2, timeSpent: getTimeSpent() })
-      .catch(() => {});
+      // API 3: fire-and-forget activity tracking — action_type 2 is "switched tabs" on the
+      // faculty monitor, so it goes up ONLY for a real app switch. Back, screenshot, screen
+      // recording and clipboard used to send it too, so faculty saw them as tab switches; they
+      // are logged above under their own names instead (as in the Objective/Subjective exams).
+      if (isTabSwitch) {
+        codingAssessmentApi
+          .trackActivity({ testId, problemId, actionType: 2, timeSpent: getTimeSpent() })
+          .catch(() => {});
+      }
+    }
+    if (banner == null) return;
+    setMessage(banner);
 
     Animated.spring(slideY, {
       toValue: 0,
@@ -220,7 +259,7 @@ const ExamBanner = ({
     if (dismissTimer.current) clearTimeout(dismissTimer.current);
     dismissTimer.current = setTimeout(() => {
       Animated.timing(slideY, {
-        toValue: -80,
+        toValue: -240,
         duration: 200,
         useNativeDriver: true,
       }).start();
@@ -232,13 +271,15 @@ const ExamBanner = ({
     problemId,
     getTimeSpent,
     disableTabSwitch,
-    disableCopyPaste,
+    allowCopyPaste,
     report,
+    onTabSwitch,
+    isEnded,
   ]);
 
   return (
     <Animated.View
-      style={[bannerStyles.wrap, { transform: [{ translateY: slideY }] }]}
+      style={[bannerStyles.wrap, { top: topInset, transform: [{ translateY: slideY }] }]}
       pointerEvents="none"
     >
       <Icon name="shield" size={14} color="#FCD34D" />
@@ -416,9 +457,13 @@ interface CodePaneProps {
   onReset: () => void;
   onRun: () => void;
   onSubmit: () => void;
-  // From getTestDetails' proctoring_config.disable_copy_paste — an open-book test
-  // genuinely allows pasting in reference material, not just stops flagging it.
+  // Paste is blocked in EVERY mode except open book (same rule as subjective) — an open-book
+  // test genuinely allows pasting in reference material, not just stops flagging it.
   allowCopyPaste?: boolean;
+  /** The device clipboard, for the editor's short-paste check (see the screen's clipboard cache). */
+  clipboardText: string;
+  /** A paste the editor blocked — stable identity (memo). */
+  onPasteBlocked: () => void;
   /** SGC-14 — the symbol strip only exists while there's a keyboard to sit above. */
   keyboardUp: boolean;
 }
@@ -440,6 +485,8 @@ const CodePane = memo(function CodePane({
   onRun,
   onSubmit,
   allowCopyPaste,
+  clipboardText,
+  onPasteBlocked,
   keyboardUp,
 }: CodePaneProps) {
   const [showResetTip, setShowResetTip] = useState(false);
@@ -510,12 +557,11 @@ const CodePane = memo(function CodePane({
             language={LANG_TO_CODEMIRROR[selectedLang] ?? 'javascript'}
             theme={EDITOR_THEME}
             allowPaste={!!allowCopyPaste}
+            clipboardText={allowCopyPaste ? undefined : clipboardText}
             fontSize={13}
             lineHeight={20}
             onChange={onChangeCode}
-            onPasteBlocked={
-              allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
-            }
+            onPasteBlocked={allowCopyPaste ? undefined : onPasteBlocked}
           />
         </View>
       </View>
@@ -1189,10 +1235,6 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     if (reason === 'GUIDED_ACCESS_OFF') setGuidedAccessLost(true);
   }, []);
   const onLockdownRestored = useCallback(() => setGuidedAccessLost(false), []);
-  // "Full screen" on mobile is the kiosk lock (screen pinning / Guided Access) — it's what
-  // actually holds the student in the app, so it's the only thing that can honestly be
-  // reported as fullscreenEntered/Exited. A test that doesn't lock the app never reports them.
-  const fullscreenLocked = !!test?.proctoringConfig?.lockTab;
 
   // monitoringStarted — once per attempt, as soon as the catalog is known. This is the event
   // the faculty monitor uses to mark the student as being watched, so it must not wait for a
@@ -1203,15 +1245,16 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     if (!session?.numericTestId || !test?.proctorEventIds) return;
     monitoringReported.current = true;
     reportProctor(PROCTOR_MONITORING_STARTED, { throttle: false });
-    if (fullscreenLocked) reportProctor(PROCTOR_FULLSCREEN_ENTERED, { throttle: false });
-  }, [session?.numericTestId, test?.proctorEventIds, fullscreenLocked, reportProctor]);
+  }, [session?.numericTestId, test?.proctorEventIds, reportProctor]);
 
-  // windowBlurred / windowFocused — the mobile equivalent of the web's focus events, and the
-  // reason the away-family violations map to `null` in VIOLATION_PROCTOR: the SDK raises
-  // APP_BACKGROUNDED on the way out but nothing on the way back, whereas AppState sees both
-  // edges. Deduped to ONE pair per away-period by `awayRef` (hence `throttle: false` — it is
-  // already exact, and a genuine second tab-switch inside the throttle window must still be
-  // logged).
+  // Leaving the app → ONE `tabHidden` per away period, the same as the Objective and Subjective
+  // exams. It used to go up as windowBlurred + fullscreenExited (and the return as
+  // windowFocused + fullscreenEntered), so faculty's log showed every app switch as a
+  // "full-screen exit" and no tab switches at all. Coming back sends nothing (as in those
+  // modules); a real full-screen exit — the screen pin / Guided Access being removed — is
+  // reported separately by the KIOSK_DISABLED violation. The away-family violations map to
+  // `null` in VIOLATION_PROCTOR because AppState owns this report. `throttle: false` — the
+  // away-period dedupe is already exact, and a genuine second switch must still be logged.
   //
   // ⚠️ PLATFORM: Android's kiosk raises the system "Screen pinning → Got it" prompt on entry AND
   // on every return after the student unpinned — each briefly backgrounds the app, a
@@ -1234,12 +1277,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         disarm(2500); // return re-pin prompt
-        if (!awayRef.current) return;
         awayRef.current = false;
-        reportProctor(PROCTOR_WINDOW_FOCUSED, { throttle: false });
-        // Throttled, unlike the window pair: KIOSK_DISABLED can report the same fullscreen
-        // transition a moment earlier, and one log line per transition is what faculty want.
-        if (fullscreenLocked) reportProctor(PROCTOR_FULLSCREEN_ENTERED);
         return;
       }
       // 'inactive' is iOS-only and transient (control centre, an incoming-call banner) — only a
@@ -1247,21 +1285,198 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       if (state !== 'background') return;
       if (!proctorArmed.current || awayRef.current) return;
       awayRef.current = true;
-      reportProctor(PROCTOR_WINDOW_BLURRED, { throttle: false });
-      if (fullscreenLocked) reportProctor(PROCTOR_FULLSCREEN_EXITED);
+      reportProctor(PROCTOR_TAB_HIDDEN, { throttle: false });
     });
     return () => {
       sub.remove();
       if (graceTimer) clearTimeout(graceTimer);
     };
-  }, [tabMonitored, fullscreenLocked, reportProctor]);
+  }, [tabMonitored, reportProctor]);
 
-  // Leaving the test screen releases the kiosk — the closing half of the fullscreen pair,
-  // whichever exit path got us here (submit / leave / auto-submit / faculty end).
+  // ── Tab-switch limit + phone calls (parity with ObjectiveExamScreen) ─────────────────────
+  // `tab_switch_threshold` = the number of switches ALLOWED (same meaning as objective and the
+  // web app): the student gets `threshold` free switches and the attempt auto-submits on the
+  // NEXT one (count > threshold); threshold <= 0 ⇒ unlimited. Enforced LOCALLY — neither
+  // trackActivity nor recordProctorAction returns a count. Like objective, the count is per
+  // screen-mount, so it resets if the app is killed and the test resumed.
+  //
+  // `endedRef` is set by EVERY exit path (submit / leave / timer / faculty end / this limit) so
+  // nothing is counted, tracked or auto-submitted a second time once the attempt is over.
+  const endedRef = useRef(false);
+  const isEnded = useCallback(() => endedRef.current, []);
+  const tabCountRef = useRef(0);
+  // One count per AWAY-PERIOD. The period is an epoch bumped each time the app really goes to
+  // the background — keyed on that, not cleared on return, because the SDK's violations can be
+  // delivered AFTER the app is active again (JS is suspended while backgrounded), and a
+  // clear-on-return flag would then swallow the next genuine switch. The short time window
+  // catches the opposite order (a violation raised just BEFORE AppState reports 'background').
+  const awayEpochRef = useRef(0);
+  const countedEpochRef = useRef(-1);
+  const lastTabCountAt = useRef(0);
   useEffect(() => {
-    if (!fullscreenLocked) return;
-    return () => reportProctor(PROCTOR_FULLSCREEN_EXITED, { throttle: false });
-  }, [fullscreenLocked, reportProctor]);
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'background') awayEpochRef.current += 1;
+    });
+    return () => sub.remove();
+  }, []);
+
+  /** End the attempt from the proctoring side (limit exceeded) — same exit as the timer path. */
+  const proctorAutoSubmitRef = useRef<(detail: string, message: string) => void>(() => {});
+  proctorAutoSubmitRef.current = (detail, message) => {
+    if (endedRef.current || !session) return;
+    endedRef.current = true;
+    if (timerRef.current) clearInterval(timerRef.current);
+    reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false, detail });
+    // `interrupted_submission` is the web's value for a security auto-submit
+    // (CODING_ASSESSMENT_DOCS.md → "Test Submission Types").
+    codingAssessmentApi
+      .updateTestSubmissionType(session.numericTestId, 'interrupted_submission')
+      .catch(() => {});
+    showToast(message);
+    navigation.replace('CodingAssessmentSubmitted', {
+      id,
+      submittedCount: session.results.filter((r) => r?.submitted).length,
+      totalCount: session.results.length,
+    });
+  };
+
+  /** Count one tab switch (or answered call) and auto-submit once the limit is exceeded. */
+  const bumpTabCount = (label: string, detail: string, message: string): void => {
+    tabCountRef.current += 1;
+    const cfg = test?.proctoringConfig;
+    // A Custom test saves no limit of its own (the faculty form has no such field), so with tab
+    // detection on and no limit sent it would never auto-submit. Fall back to 3 — Custom's limit
+    // in the Objective module. An explicit 0 from the backend still means unlimited.
+    const threshold =
+      cfg?.tabSwitchThreshold ??
+      ((cfg?.mode ?? '').toLowerCase() === 'custom' && !cfg?.disableTabSwitch ? 3 : 0);
+    logger.info(
+      `[SEB][coding] ${label} #${tabCountRef.current}` +
+        (threshold > 0 ? ` / ${threshold}` : ' (unlimited)'),
+    );
+    if (threshold > 0 && tabCountRef.current > threshold) {
+      logger.info(`[SEB][coding] tab-switch limit exceeded (${label}) → auto-submit`);
+      proctorAutoSubmitRef.current(detail, message);
+    }
+  };
+
+  // Latest closure behind a stable callback, so the memo-free ExamBanner effect deps stay put.
+  const tabSwitchRef = useRef<(type: string) => boolean>(() => false);
+  tabSwitchRef.current = (type) => {
+    if (endedRef.current) return false;
+    const now = Date.now();
+    if (countedEpochRef.current === awayEpochRef.current) return false;
+    if (now - lastTabCountAt.current < 3000) return false;
+    countedEpochRef.current = awayEpochRef.current;
+    lastTabCountAt.current = now;
+    bumpTabCount(
+      `tab-away [${type}]`,
+      'TAB_SWITCH_LIMIT',
+      'Tab-switch limit exceeded — your test has been submitted.',
+    );
+    return true;
+  };
+  const onTabSwitch = useCallback((type: string) => tabSwitchRef.current(type), []);
+
+  // Phone call during the test → a blocking overlay (same as objective):
+  //   • RINGING  → dismissible "Continue exam" popup, no penalty.
+  //   • OFFHOOK  → the call was ANSWERED: non-dismissible popup until IDLE, logged, and counted
+  //                toward the tab-switch threshold → auto-submit past it. Once per call episode.
+  // An open-book test (tab-switch detection off) ignores calls entirely. The guard raises the
+  // call state natively on both iOS and Android (same callback objective uses).
+  const [callPhase, setCallPhase] = useState<ExamCallPhase | null>(null);
+  const [ringDismissed, setRingDismissed] = useState(false);
+  const callAnsweredRef = useRef(false);
+  const callAnsweredHandler = useRef<() => void>(() => {});
+  callAnsweredHandler.current = () => {
+    if (callAnsweredRef.current || endedRef.current) return;
+    callAnsweredRef.current = true;
+    const rep = VIOLATION_PROCTOR.PHONE_CALL_DETECTED;
+    if (rep) reportProctor(rep, { throttle: false });
+    bumpTabCount(
+      'phone call answered',
+      'CALL_ANSWERED',
+      'Phone call answered during the test — your test has been submitted.',
+    );
+  };
+  const tabMonitoredRef = useRef(tabMonitored);
+  tabMonitoredRef.current = tabMonitored;
+  const onCallStateChange = useCallback((s: 'RINGING' | 'OFFHOOK' | 'IDLE') => {
+    logger.info(`[SEB][coding] call state: ${s}`);
+    if (!tabMonitoredRef.current) return;
+    if (s === 'IDLE') {
+      setCallPhase(null);
+      setRingDismissed(false);
+      callAnsweredRef.current = false;
+      return;
+    }
+    if (s === 'RINGING') {
+      setCallPhase('ringing');
+      return;
+    }
+    setCallPhase('answered');
+    callAnsweredHandler.current();
+  }, []);
+
+  // ── Paste guard (code editor) ─────────────────────────────────────────────────────────────
+  // Paste is blocked in EVERY mode except open book — the same rule subjective applies. It used
+  // to be wired to `disable_copy_paste` the wrong way round (`allowCopyPaste={disableCopyPaste}`),
+  // so a test with copy/paste DISABLED let the student paste. The mode is the source of truth:
+  // the backend's flag has been inconsistent before (see parseProctoringConfig).
+  // A CUSTOM test is the exception: the faculty set copy/paste themselves, so their own
+  // `disable_copy_paste` is honoured there (it was blocked even when they allowed it).
+  const procMode = (test?.proctoringConfig?.mode ?? '').toLowerCase();
+  const pasteAllowed =
+    procMode === 'open_book' ||
+    (procMode === 'custom' && test?.proctoringConfig?.disableCopyPaste === false);
+
+  // Clipboard cache for the editor's short-paste check (the page can't read the clipboard
+  // itself). Refreshed on entry and on every return to the foreground — copying from another
+  // app means leaving this one — plus, on Android, by the OS clipboard-change listener.
+  // ⚠️ PLATFORM: iOS 16+ shows the system "Allow Paste" prompt on every clipboard READ, so iOS
+  // gets NO live listener (it would prompt on every copy) — only the entry/return read, at most
+  // one prompt per entry/return. Same trade-off as subjective (SUB-S-013). The editor's length
+  // backstop still blocks a long paste on both platforms if the cache is empty or stale.
+  const [clipboardText, setClipboardText] = useState('');
+  // Keyed on "loaded", not the `test` object — a detail refetch must not re-read the clipboard
+  // (on iOS that would be another "Allow Paste" prompt).
+  const testLoaded = !!test;
+  useEffect(() => {
+    if (!testLoaded || pasteAllowed) return undefined;
+    let alive = true;
+    const refresh = (): void => {
+      Clipboard.getStringAsync()
+        .then((s) => {
+          if (alive) setClipboardText((s ?? '').trim());
+        })
+        .catch(() => {});
+    };
+    refresh();
+    let clipSub: { remove: () => void } | null = null;
+    if (Platform.OS === 'android') {
+      try {
+        clipSub = Clipboard.addClipboardListener(refresh);
+      } catch {
+        /* native module unavailable — the entry/return read + length backstop still guard */
+      }
+    }
+    const appSub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') refresh();
+    });
+    return () => {
+      alive = false;
+      clipSub?.remove();
+      appSub.remove();
+    };
+  }, [testLoaded, pasteAllowed]);
+
+  // Toast + proctor log for every paste the editor blocks. The reporter's own 10 s per-code
+  // throttle keeps a student hammering Paste from flooding recordProctorAction.
+  const onPasteBlocked = useCallback(() => {
+    if (endedRef.current) return;
+    showToast('Pasting is disabled during the test');
+    reportProctor(PROCTOR_PASTE_ATTEMPTED);
+  }, [reportProctor]);
 
   // ── Prior submissions (SGC-16 / SGC-27) ───────────────────────────────────────────────────
   // Fetched for EVERY problem as soon as the test screen opens, not just the one being viewed.
@@ -1375,6 +1590,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   // which isn't guaranteed loaded yet this early in the render.
   useEffect(() => {
     if (session?.autoSubmitted) {
+      endedRef.current = true;
       if (timerRef.current) clearInterval(timerRef.current);
       // The attempt ended itself — logged before we navigate away, same as the web. The
       // REASON goes in extra_details: this path and the faculty-end one below share the single
@@ -1406,15 +1622,33 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   const reconcile = useCallback(() => {
     // A missed/out-of-order critical event — REST is truth, so silently resync
     // (getTestDetails' `remaining_time_seconds` etc.) rather than guess.
-    void qc.invalidateQueries({ queryKey: codingAssessmentKeys.detail(id) });
+    //
+    // The re-read must KEEP the problems: getTestDetails never returns them (they come from
+    // getTestProblems, put in the cache by the Instructions screen), so a plain invalidate
+    // replaced them with [] — the screen then fell into its "Not found" state mid-test, the
+    // exam guard unmounted (unpinning the app, then re-pinning it: the repeated "App pinned"),
+    // and the student was stuck on a dead screen.
+    const key = codingAssessmentKeys.detail(id);
+    codingAssessmentApi
+      .detail(id)
+      .then((fresh) => {
+        qc.setQueryData<typeof fresh>(key, (prev) =>
+          fresh.problems.length > 0 || !prev ? fresh : { ...fresh, problems: prev.problems },
+        );
+      })
+      .catch(() => {});
   }, [qc, id]);
 
   // `submissionType` is explicit per call site — HANDOFF_CODING_REALTIME.md specifies
   // `timeout_submission` for a faculty end/force-submit (matching the web contract
   // literally); `student_removed` isn't given a type in the doc, so `interrupted_submission`
-  // is used there as the closest fit (same reasoning as "Leave without submitting").
+  // (the web's value for an attempt ended by something other than the student) is used there.
   const forceFacultyEnd = useCallback(
     (message: string, submissionType: TestSubmissionType, variant: FacultyEndedVariant) => {
+      // Once only — the same end can arrive on both channels, or be replayed after a reconnect,
+      // and the attempt may already have ended (submitted / timed out). Same guard as Objective.
+      if (endedRef.current) return;
+      endedRef.current = true;
       if (timerRef.current) clearInterval(timerRef.current);
       // Faculty ended/force-submitted the attempt — the student didn't submit it, so it goes
       // into the proctor log as an automatic submission, like the timer path above.
@@ -1476,7 +1710,8 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
             break;
           case 'exam.student_removed': {
             const ids = e.payload?.student_ids ?? [];
-            if (myUserId != null && ids.includes(myUserId)) {
+            // No list means everyone in the room (same reading as Objective).
+            if (ids.length === 0 || (myUserId != null && ids.includes(myUserId))) {
               forceFacultyEnd(
                 'Your faculty removed you from this assessment.',
                 'interrupted_submission',
@@ -1532,6 +1767,14 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
             // Faculty reopened this attempt for us — REST is truth, so resync. This is a
             // deliberate, faculty-initiated event, not per-submission chatter.
             reconcile();
+            break;
+          case 'exam.student_removed':
+            // Anything on this channel is about us (Objective handles it here too).
+            forceFacultyEnd(
+              'Your faculty removed you from this assessment.',
+              'interrupted_submission',
+              'removed',
+            );
             break;
           default:
             break; // student.detail_update / monitor.* → faculty-monitor only, ignore
@@ -1758,8 +2001,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     }
   };
 
-  /** Abandon the attempt: tell the server how it ended, drop the session, leave the module. */
+  /** Abandon the attempt WITHOUT submitting it: log the exit, drop the session, leave the module. */
   const leaveWithoutSubmitting = (): void => {
+    endedRef.current = true;
     // API 3 — action_type 2 is "Tab switch / EXITED TEST", and this is the exit. Reported here
     // deliberately rather than left to ExamBanner's violation handler, which only sends it when
     // the guard happens to raise a tab-switch/backgrounded event: a clean leave raised none, so
@@ -1773,9 +2017,12 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         timeSpent: getTimeSpent(),
       })
       .catch(() => {});
-    codingAssessmentApi
-      .updateTestSubmissionType(session.numericTestId, 'interrupted_submission')
-      .catch(() => {});
+    // NO updateTestSubmissionType here. `interrupted_submission` is a FINAL test-level
+    // submission server-side (it publishes monitor.student_update{submitted}) — the web only
+    // sends it for a security auto-submit, and its plain back/leave sends nothing. Sending it
+    // here is what made "Leave without submitting" submit the assessment. The attempt stays
+    // `inprogress`: re-enterable while attempts remain, finalised by the server timer otherwise.
+    // Same as objective's "Leave test" (SUBMIT_ON_LEAVE = false).
     dispatch(clearSession());
     // getParent()?.goBack() (not goBack()), which only pops within this module's own stack and
     // lands back on Instructions instead of leaving the module — same fix as
@@ -1886,6 +2133,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   };
 
   const handleFinish = () => {
+    endedRef.current = true;
     if (timerRef.current) clearInterval(timerRef.current);
     codingAssessmentApi
       .updateTestSubmissionType(session.numericTestId, 'user_submission')
@@ -1935,7 +2183,13 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       examId={id}
       candidateId={String(session.numericTestId)}
       config={{
-        disableKiosk: !test.proctoringConfig?.lockTab,
+        // A Custom test never sends lock_tab (the faculty form has no such toggle), so its
+        // "Force fullscreen" is what asks for the lock there.
+        disableKiosk: !(
+          test.proctoringConfig?.lockTab ||
+          ((test.proctoringConfig?.mode ?? '').toLowerCase() === 'custom' &&
+            test.proctoringConfig?.forceFullscreen)
+        ),
         // OPEN BOOK only → start NO detection monitors (no AI-app/network/accessibility/voice/
         // call-DND/Bluetooth-system/process/integrity/clipboard watching, and none of their native
         // permission prompts: iOS Bluetooth, DND, phone-state). NOTE: this keys off the `open_book`
@@ -1944,6 +2198,10 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         disableMonitoring: (test.proctoringConfig?.mode ?? '').toLowerCase() === 'open_book',
         onLockdownLost,
         onLockdownRestored,
+        onCallStateChange,
+        // Don't raise a kiosk pin prompt once the attempt is ending/navigating away — one
+        // confirmed after we leave would pin the student on the Submitted screen (objective too).
+        isExamEnding: isEnded,
       }}
     >
       <GuidedAccessExamMarker />
@@ -1953,8 +2211,11 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
           problemId={parseInt(prob.id, 10)}
           getTimeSpent={getTimeSpent}
           disableTabSwitch={test.proctoringConfig?.disableTabSwitch}
-          disableCopyPaste={test.proctoringConfig?.disableCopyPaste}
+          allowCopyPaste={pasteAllowed}
           report={reportProctor}
+          onTabSwitch={onTabSwitch}
+          isEnded={isEnded}
+          topInset={insets.top}
         />
         {/* Exam top bar */}
         <View style={testStyles.examTop}>
@@ -2055,7 +2316,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
               onReset={onResetStable}
               onRun={onRunStable}
               onSubmit={onSubmitStable}
-              allowCopyPaste={test.proctoringConfig?.disableCopyPaste}
+              allowCopyPaste={pasteAllowed}
+              clipboardText={clipboardText}
+              onPasteBlocked={onPasteBlocked}
             />
           )}
           {tab === 'result' && (
@@ -2330,6 +2593,15 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
               </View>
             </View>
           </View>
+        ) : null}
+        {/* PHONE CALL — 'ringing' is dismissible via "Continue exam"; 'answered' is blocking
+            (clears on IDLE) and was counted toward the tab-switch limit. Same overlay as objective;
+            like the lock overlay above it sits below an open native-Modal sheet. */}
+        {callPhase && !(callPhase === 'ringing' && ringDismissed) ? (
+          <ExamCallOverlay
+            phase={callPhase}
+            onContinue={callPhase === 'ringing' ? () => setRingDismissed(true) : undefined}
+          />
         ) : null}
       </SafeAreaView>
     </ExamSessionGuard>

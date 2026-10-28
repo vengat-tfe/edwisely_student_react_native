@@ -5,7 +5,7 @@
 
 /** Raw response from the real `GET /getCuriosityAttempt?mode=preview` endpoint
  *  (FRONTEND_HANDOFF_FINAL.md §2.1) — the student API's Intro/preview call. */
-export interface CuriosityAttemptPreview {
+export interface CuriosityAttemptPreview extends CuriosityProctoringPayload {
   id: number;
   name: string;
   description: string;
@@ -13,6 +13,93 @@ export interface CuriosityAttemptPreview {
   timelimit: number;
   status: string;
 }
+
+// ── Proctoring (PROCTORING_MOBILE handoff) ──────────────────────────────────
+// `getCuriosityAttempt` returns these on BOTH mode=preview and mode=live. Flags arrive as
+// 0/1 OR true/false, and an older payload names the object `proctoring_config` — both are
+// normalised by `curiosityProctoringOf()` in the service, which every screen reads instead of
+// touching the raw fields.
+
+/** Raw per-assessment proctoring switches (same shape as objective's `proctoring`). */
+export interface CuriosityProctoringDTO {
+  /** Preset label only (display/debug) — never gate behaviour on it. */
+  mode?: string;
+  lock_tab?: number | boolean;
+  disable_copy_paste?: number | boolean;
+  force_fullscreen?: number | boolean;
+  webcam_snapshots?: number | boolean;
+  similarity_detection?: number | boolean;
+  /** ⛔ IGNORED for curiosity — never auto-submit on app switches (handoff §2 + §5.1): the
+   *  student is expected to switch to the attached reading. Kept only for completeness. */
+  tab_switch_threshold?: number;
+  /** Truthy = app-switch monitoring OFF (don't record tabHidden/tabVisible/window*). */
+  disable_tab_switch?: number | boolean;
+}
+
+/** One row of the platform proctoring event catalog returned per assessment. The `id` is
+ *  environment-specific — resolve it at runtime from this array, NEVER hardcode it. */
+export interface CuriosityProctorEventDTO {
+  id: number;
+  event_code: string;
+  severity?: string;
+  description?: string;
+}
+
+/** The proctoring block both attempt payloads carry. */
+export interface CuriosityProctoringPayload {
+  /** false/0 = record nothing. MISSING = proctoring is ON (handoff §2 field notes). */
+  proctoring_enabled?: boolean | number;
+  proctoring?: CuriosityProctoringDTO;
+  /** Legacy key for the same object — `proctoring` wins when both are present. */
+  proctoring_config?: CuriosityProctoringDTO;
+  proctoring_events?: CuriosityProctorEventDTO[];
+}
+
+/** Resolved proctoring controls — what screens actually read. */
+export interface CuriosityProctoringVM {
+  /** Master switch. false ⇒ record nothing, no kiosk, no pre-flight gate. */
+  enabled: boolean;
+  /** Preset label — display/debug only. */
+  mode: string;
+  /** false ⇒ app switching is neither monitored nor recorded (`disable_tab_switch`). */
+  tabMonitored: boolean;
+  /** Block pasting into the question box. Attempts are recorded either way (handoff §2). */
+  disableCopyPaste: boolean;
+  /** Drives kiosk/app-pinning on Android, Guided Access detection on iOS. */
+  forceFullscreen: boolean;
+  lockTab: boolean;
+  /** ⚠️ NOT IMPLEMENTED on mobile. */
+  webcamSnapshots: boolean;
+  /** Server-side only; no app behaviour. */
+  similarityDetection: boolean;
+  /** event_code → catalog id, resolved per environment. Missing code ⇒ send null. */
+  eventIds: Record<string, number>;
+}
+
+/** The activity names (`action`) recordCuriosityProctorAction accepts — handoff §4, camelCase
+ *  exactly as written. `warningIssued` is deliberately absent (web-only UI event; sending it
+ *  would double-count), as are the web-only ones (devTools*, sidebar/extensionDetected). */
+export type CuriosityProctorAction =
+  | 'monitoringStarted'
+  | 'tabHidden'
+  | 'tabVisible'
+  | 'windowBlurred'
+  | 'windowFocused'
+  | 'copyAttempted'
+  | 'pasteAttempted'
+  | 'cutAttempted'
+  | 'screenCaptureAttempted'
+  | 'networkDisconnected'
+  | 'networkReconnected'
+  | 'navigationAttempted'
+  | 'fullscreenExited'
+  | 'fullscreenEntered'
+  | 'windowResized'
+  | 'sessionExpired'
+  | 'autoSubmitTriggered'
+  | 'rightClickAttempted'
+  | 'keyboardShortcutBlocked'
+  | 'multiMonitorDetected';
 
 /** One already-scored question returned by `mode=live` on refresh — no
  *  `nudge`/`stronger` here (coaching is results-only). */
@@ -28,7 +115,7 @@ export interface CuriosityLiveCard {
 
 /** Raw response from the real `GET /getCuriosityAttempt?mode=live` endpoint
  *  (FRONTEND_HANDOFF_FINAL.md §2.1) — anchors the timer and enters the attempt. */
-export interface CuriosityAttemptLive {
+export interface CuriosityAttemptLive extends CuriosityProctoringPayload {
   id: number;
   name: string;
   description: string;
@@ -42,6 +129,26 @@ export interface CuriosityAttemptLive {
   /** One-device lease token (handoff §2.2) — send on every later read/write. Optional: the
    *  lease fails open server-side, and an older backend may not send it. */
   attempt_token?: string;
+  // ── Timer v2 resume policy (FRONTEND_HANDOFF Timer-v2 §2–3). All optional: an older backend omits
+  //    them, and they're only populated on a resume (`resume=1`) read. Allowed = first entry + 2
+  //    resumes (3 sessions total). ──
+  /** Resumes used so far (0, 1, 2). */
+  resume_count?: number;
+  /** Resumes still allowed (`MAX_RESUMES − resume_count`, floored 0). Show "Resume" only while > 0. */
+  resumes_left?: number;
+  /** `true` when the student is out of resumes — the FE must submit, not show the exam. */
+  resume_limit_reached?: boolean;
+}
+
+/** Response from the Timer-v2 `POST /updateCuriosityTimer` heartbeat. `data.seconds_remaining` is
+ *  AUTHORITATIVE — overwrite the local countdown with it on every response. */
+export interface UpdateCuriosityTimerResult {
+  /** Server-owned remaining time, seconds. Render this. */
+  seconds_remaining: number;
+  /** `true` when the attempt is already submitted → stop and go to the receipt. */
+  submitted?: boolean;
+  /** `true` when the student is out of resumes → submit, don't show the exam. */
+  resume_limit_reached?: boolean;
 }
 
 /** Raw response from the real `POST /gradeCuriosityQuestion` endpoint
@@ -226,8 +333,11 @@ export type StuCuriosityAssessmentStackParamList = {
    *  itself has no notion of this, so Activity Wall hands it over directly
    *  rather than Intro re-deriving it. */
   Intro: { assessmentId: string; attempted?: boolean };
-  /** The read + ask flow itself. */
-  Assessment: { assessmentId: string };
+  /** The read + ask flow itself. `resume` is true ONLY on a real re-entry (the
+   *  Intro "Resume" button) → the live ENTER sends `?resume=1` so the server counts
+   *  the resume and returns `resume_count`/`resumes_left`/`resume_limit_reached`.
+   *  A fresh first entry omits it (Timer-v2 §2). */
+  Assessment: { assessmentId: string; resume?: boolean };
   /** Acknowledgement shown right after submitting. */
   Submitted: {
     assessmentId: string;

@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Loader } from '@core/components';
 
 import { PageHeader, PrimaryButton, ScreenWash } from '../components';
+import { ImageViewer } from '../RichContent';
 import { liveApi } from '../services/liveAssessmentApi';
 import type { LiveResultData } from '../services/liveTypes';
 import { T, TEAL } from '../theme';
@@ -30,6 +31,8 @@ export const LessonResultScreen = (): JSX.Element => {
 
   const [result, setResult] = useState<LiveResultData | null>(null);
   const [loading, setLoading] = useState(true);
+  // Full-screen preview for a tapped result image — same as LessonScreen's results view.
+  const [viewer, setViewer] = useState<string | null>(null);
 
   // Back exits the whole module back to the Activity Wall (mirrors LessonScreen's goHome).
   const goHome = (): void =>
@@ -56,13 +59,15 @@ export const LessonResultScreen = (): JSX.Element => {
       <ScreenWash soft={tone.soft} />
       <PageHeader title="Results" subtitle={params.title} onBack={goHome} tone={tone} />
       {result ? (
-        <ResultsView data={result} tone={tone} />
+        <ResultsView data={result} tone={tone} onImagePress={setViewer} />
       ) : (
         <Loader label={loading ? 'Loading your results…' : 'Results aren’t available yet'} />
       )}
       <View style={[styles.footer, { paddingBottom: insets.bottom + 18 }]}>
         <PrimaryButton label="Back to home" tone={tone} onPress={goHome} height={46} />
       </View>
+      {/* Root overlay (not inside a card) — the ImageViewer fills its parent. */}
+      {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
     </View>
   );
 };

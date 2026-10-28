@@ -1,0 +1,20 @@
+diff --git a/node_modules/expo-dev-launcher/ios/DevLauncherNetworkInterceptor.swift b/node_modules/expo-dev-launcher/ios/DevLauncherNetworkInterceptor.swift
+index 5a2f8b9..ea779e3 100644
+--- a/node_modules/expo-dev-launcher/ios/DevLauncherNetworkInterceptor.swift
++++ b/node_modules/expo-dev-launcher/ios/DevLauncherNetworkInterceptor.swift
+@@ -34,7 +34,14 @@ public final class DevLauncherNetworkInterceptor: NSObject, ExpoRequestCdpInterc
+ 
+   deinit {
+     assert(Thread.isMainThread)
+-    ExpoRequestCdpInterceptor.shared.setDelegate(nil)
++    // [edwisely patch] Do NOT `setDelegate(nil)` here. The app is loaded TWICE on launch under
++    // the UIScene life cycle (Xcode 27 / withSceneLifecycle): once from the last-opened URL, then
++    // again when the scene forwards the dev-client deep link — and EXDevLauncherController assigns
++    // the NEW interceptor before releasing the OLD one. Both `setDelegate` calls are async on the
++    // same serial queue, so the old one's nil landed AFTER the new one's set, unhooking the network
++    // inspector for the whole session (DevTools' Network tab stayed empty). The delegate is `weak`,
++    // so it already clears itself when this object is released — the explicit nil was only ever
++    // able to clobber a successor.
+     self.metroConnection.stop()
+   }
+ 

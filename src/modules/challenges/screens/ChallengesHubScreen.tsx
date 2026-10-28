@@ -1,8 +1,14 @@
 // Challenges hub — 1:1 with the prototype's ChallengesScreen, wired to the API
 // (getChallengesHomeData + getPastQuestions + getChallengesLeaderboard). Today's
-// two challenges (aptitude/coding), lifetime stats, 4-week heatmap, accuracy-by-
-// topic, leaderboard (preview + paginated full board) and searchable past
-// questions. Coding solve still uses the existing screen (coding API deferred).
+// challenge, per-tab stats, 4-week heatmap, accuracy-by-topic, leaderboard (preview
+// + paginated full board) and searchable past questions.
+//
+// TABS (handoff §2): the page rotates on `challenge_type` — Question of the day /
+// Coding challenge. EVERY block below follows the active tab, including past
+// questions (`filter_type` comes from the tab, which is why the old All/Aptitude/
+// Coding chips are gone). The bar only appears when the college has the coding flow
+// (`coding_enabled == 1`); otherwise this is the QOD-only page it has always been.
+// First load is always `qod` — that response is how we learn `coding_enabled`.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Keyboard,
@@ -16,6 +22,7 @@ import {
   View,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import {
   KeyboardAwareScrollView,
   type KeyboardAwareScrollViewRef,
@@ -33,11 +40,18 @@ import {
   PrimaryButton,
   SecHead,
 } from '../components';
+import { rankLabel } from '../format';
 import { useHomeData, useLeaderboard, usePastQuestions } from '../hooks/useChallenges';
 import { Icon, type IconProps } from '../Icons';
 import { MathText, SolutionWebView, stripMath } from '../MathText';
-import { FONTS, gradeColor, ORANGE, PRIMARY, ST, T, TEAL, type Tone } from '../theme';
-import type { ChallengeKind, LeaderRowVM, PastQuestionVM } from '../types';
+import { EDITOR, FONTS, gradeColor, ORANGE, PRIMARY, ST, T, TEAL, type Tone } from '../theme';
+import type {
+  ChallengeKind,
+  ChallengeType,
+  ChallengesStackParamList,
+  LeaderRowVM,
+  PastQuestionVM,
+} from '../types';
 import type { ComponentType } from 'react';
 
 // Smooth expand/collapse for the past-question cards — animates the height change BOTH ways so a
@@ -58,13 +72,29 @@ const animateNext = (): void =>
 const TOPIC_CAP = 5;
 const HEAT_WEEKS = 4;
 
-type PastFilter = 'all' | ChallengeKind;
+const TABS: { k: ChallengeType; label: string }[] = [
+  { k: 'qod', label: 'Question of the day' },
+  { k: 'coding', label: 'Coding challenge' },
+];
 
 export const ChallengesHubScreen = (): JSX.Element => {
-  const navigation = useNavigation();
+  // Typed against the module's own stack so `CodingSolve`'s params are checked (the
+  // coding card has to hand it the assignment id).
+  const navigation = useNavigation<NativeStackNavigationProp<ChallengesStackParamList>>();
   const insets = useSafeAreaInsets();
 
-  const { data: home, isLoading, isError, refetch } = useHomeData();
+  // The ACTIVE tab. Starts on 'qod' because that first response is what tells us
+  // whether the coding tab exists at all.
+  const [tab, setTab] = useState<ChallengeType>('qod');
+  const { data: home, isLoading, isPending, isError, refetch } = useHomeData(tab);
+
+  // Latched: once we've seen `coding_enabled`, keep the bar on screen while the other
+  // tab's payload loads, so the highlight can flip instantly (CLAUDE.md — a tab switch
+  // must feel instant: flip the highlight first, placeholder the content).
+  const [tabsVisible, setTabsVisible] = useState(false);
+  useEffect(() => {
+    if (home?.codingEnabled) setTabsVisible(true);
+  }, [home?.codingEnabled]);
 
   const [openReview, setOpenReview] = useState<string | null>(null);
   // Scroll-into-view for an opened past question (its content is auto-height KaTeX WebViews
@@ -72,7 +102,6 @@ export const ChallengesHubScreen = (): JSX.Element => {
   // open card measures itself against contentRef and scrolls its top to the viewport top.
   const scrollRef = useRef<KeyboardAwareScrollViewRef>(null);
   const contentRef = useRef<View>(null);
-  const [pastFilter, setPastFilter] = useState<PastFilter>('all');
   const [pastQuery, setPastQuery] = useState('');
   const [pastSearch, setPastSearch] = useState(''); // debounced
   const [fullBoard, setFullBoard] = useState(false);
@@ -85,8 +114,18 @@ export const ChallengesHubScreen = (): JSX.Element => {
     return () => clearTimeout(t);
   }, [pastQuery]);
 
-  const past = usePastQuestions(pastFilter, pastSearch);
-  const board = useLeaderboard(fullBoard);
+  // Past questions + the leaderboard are per-tab too — `filter_type` / `challenge_type`
+  // come from `tab`, and the query keys are scoped by it so the two never share a cache.
+  const past = usePastQuestions(tab, pastSearch);
+  const board = useLeaderboard(tab, fullBoard);
+
+  // Switching tabs invalidates anything pinned to the old tab's content.
+  useEffect(() => {
+    setOpenReview(null);
+    setTopicQuery('');
+    setTopicsExpanded(false);
+    setFullBoard(false);
+  }, [tab]);
 
   const pastItems = useMemo(() => (past.data?.pages ?? []).flatMap((p) => p.items), [past.data]);
   const boardItems = useMemo(() => (board.data?.pages ?? []).flatMap((p) => p.items), [board.data]);
@@ -100,16 +139,50 @@ export const ChallengesHubScreen = (): JSX.Element => {
   }, [home?.topics, tq]);
   const topicsShown = topicsExpanded ? topicsSorted : topicsSorted.slice(0, TOPIC_CAP);
 
-  if (isLoading || !home) {
+  // The tab bar is part of the CHROME, not the content: it renders above both the
+  // skeleton and the real page so a tap highlights the new tab immediately while that
+  // tab's payload is still in flight.
+  const tabBar = tabsVisible ? (
+    <View style={styles.tabBarWrap}>
+      <View style={styles.tabBar}>
+        {TABS.map((t) => {
+          const on = tab === t.k;
+          return (
+            <Touchable
+              key={t.k}
+              accessibilityLabel={t.label}
+              onPress={() => setTab(t.k)}
+              style={[styles.tabBtn, on ? styles.tabBtnOn : null]}
+            >
+              <Text style={[styles.tabText, on ? styles.tabTextOn : null]} numberOfLines={1}>
+                {t.label}
+              </Text>
+            </Touchable>
+          );
+        })}
+      </View>
+    </View>
+  ) : null;
+
+  const header = (
+    <View style={{ paddingTop: insets.top }}>
+      <PageHeader
+        title="Challenges"
+        subtitle="Daily aptitude & weekly coding — streaks, stats and the leaderboard"
+        onBack={() => navigation.goBack()}
+      />
+      {tabBar}
+    </View>
+  );
+
+  // `isPending` (not just `isLoading`) so a TAB SWITCH to an uncached tab also shows the
+  // placeholder instead of the previous tab's numbers. This screen's first paint uses
+  // ChallengesHubSkeleton, so the switch reuses that same skeleton — one placeholder per
+  // screen, never a skeleton AND a <Loader> (CLAUDE.md).
+  if (isPending || isLoading || !home) {
     return (
       <View style={styles.screen}>
-        <View style={{ paddingTop: insets.top }}>
-          <PageHeader
-            title="Challenges"
-            subtitle="Daily aptitude & weekly coding — streaks, stats and the leaderboard"
-            onBack={() => navigation.goBack()}
-          />
-        </View>
+        {header}
         {isError ? (
           <View style={styles.center}>
             <Text style={styles.errText}>Couldn&apos;t load your challenges.</Text>
@@ -131,6 +204,7 @@ export const ChallengesHubScreen = (): JSX.Element => {
   }
 
   const S = home.stats;
+  const coding = home.servedType === 'coding';
   type Today = {
     kind: ChallengeKind;
     label: string;
@@ -142,7 +216,9 @@ export const ChallengesHubScreen = (): JSX.Element => {
     icon: ComponentType<IconProps>;
     action: string;
   };
-  // Each card only renders if its source object exists (qod/coding can be null).
+  // One card per tab — `qod` is null on the coding tab and `coding_challenge` is null on
+  // the QOD tab — but both are ALSO legitimately null (no question today / nothing
+  // assigned / the question is private to another college), so render what's there.
   const today: Today[] = [];
   if (home.qod) {
     today.push({
@@ -158,25 +234,42 @@ export const ChallengesHubScreen = (): JSX.Element => {
     });
   }
   if (home.coding) {
+    const left = home.coding.daysLeft;
     today.push({
       kind: 'coding',
-      label: "This week's problem",
-      sub: home.coding.topic,
+      label: home.coding.title || "This week's problem",
+      sub: [home.coding.topic, left != null ? `${left} day${left === 1 ? '' : 's'} left` : '']
+        .filter(Boolean)
+        .join(' · '),
       xp: home.coding.xp,
       tone: TEAL,
       streak: home.coding.streak,
       cad: 'Weekly',
       icon: Icon.code,
-      action: 'Solve now',
+      // One graded submit per challenge, so an attempted one opens read-only.
+      action: home.coding.isAttempted ? 'View submission' : 'Solve now',
     });
   }
 
+  // Labels follow the tab (handoff §6). `total_solved` counts ATTEMPTS now — right or
+  // wrong — so it reads "total attempted", not "total solved". A rank of 0 means
+  // unranked (0 XP) and renders "—", never "#0".
   const stats = [
-    { v: String(S.aptStreak), l: 'apt streak', i: Icon.flame, c: ORANGE.solid },
-    { v: String(S.solvedTotal), l: 'total solved', i: Icon.check, c: TEAL.solid },
+    {
+      v: String(S.streak),
+      l: coding ? 'coding streak' : 'apt streak',
+      i: Icon.flame,
+      c: ORANGE.solid,
+    },
+    { v: String(S.attempted), l: 'total attempted', i: Icon.check, c: TEAL.solid },
     { v: `${S.accuracy}%`, l: 'accuracy', i: Icon.target, c: TEAL.solid },
-    { v: String(S.xpFromDaily), l: 'XP from daily', i: Icon.zap, c: ORANGE.solid },
-    { v: `#${S.rank}`, l: 'class rank', i: Icon.trophy, c: TEAL.solid },
+    {
+      v: String(S.xpFromDaily),
+      l: coding ? 'XP from coding' : 'XP from daily',
+      i: Icon.zap,
+      c: ORANGE.solid,
+    },
+    { v: rankLabel(S.rank), l: 'class rank', i: Icon.trophy, c: TEAL.solid },
     { v: String(S.bestStreak), l: 'best streak', i: Icon.trend, c: ORANGE.solid },
   ];
 
@@ -187,18 +280,19 @@ export const ChallengesHubScreen = (): JSX.Element => {
   const meRow: LeaderRowVM | null =
     home.leaderPreview.find((r: LeaderRowVM) => r.self) ?? home.leaderSelfRow;
 
-  const solve = (kind: ChallengeKind): void =>
-    navigation.navigate(kind === 'coding' ? ('CodingSolve' as never) : ('AptitudeSolve' as never));
+  const solve = (kind: ChallengeKind): void => {
+    if (kind === 'coding') {
+      // The ASSIGNMENT id (`coding_challenge.id`). Left undefined, the detail endpoint
+      // serves whatever is currently active — the right fallback, not an error.
+      navigation.navigate('CodingSolve', { codingChallengeId: home.coding?.id });
+      return;
+    }
+    navigation.navigate('AptitudeSolve');
+  };
 
   return (
     <View style={styles.screen}>
-      <View style={{ paddingTop: insets.top }}>
-        <PageHeader
-          title="Challenges"
-          subtitle="Daily aptitude & weekly coding — streaks, stats and the leaderboard"
-          onBack={() => navigation.goBack()}
-        />
-      </View>
+      {header}
 
       <KeyboardAwareScrollView
         ref={scrollRef}
@@ -249,6 +343,29 @@ export const ChallengesHubScreen = (): JSX.Element => {
                 </View>
               );
             })}
+            {/* Handoff §5.1: `coding_challenge` (and `qod`) can legitimately be null —
+                nothing assigned, the question is private to another college, or today's
+                QOD is already consumed — and the doc asks for an EMPTY STATE rather than
+                a page that silently starts at the stats grid. */}
+            {today.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <View style={[styles.todayIcon, { backgroundColor: T.surfaceAlt }]}>
+                  {coding ? (
+                    <Icon.code size={19} color={T.mutedSoft} />
+                  ) : (
+                    <Icon.target size={19} color={T.mutedSoft} />
+                  )}
+                </View>
+                <Text style={styles.emptyTitle}>
+                  {coding ? 'No coding challenge right now' : 'No question today'}
+                </Text>
+                <Text style={styles.emptyBody}>
+                  {coding
+                    ? 'Nothing is assigned to you at the moment. Your stats and leaderboard below are still up to date.'
+                    : 'Today’s question isn’t available. Check back tomorrow — your streak and stats below are unchanged.'}
+                </Text>
+              </View>
+            ) : null}
           </View>
 
           {/* STATS GRID */}
@@ -265,22 +382,29 @@ export const ChallengesHubScreen = (): JSX.Element => {
             })}
           </View>
 
-          {/* HEATMAP */}
+          {/* HEATMAP — four WHOLE Mon→Sun weeks (Monday 3 weeks back → this Sunday), so the
+              grid is always 4 columns × 7 rows with no ragged first column, and `days` is
+              chronological ⇒ index w*7+day lands on the right cell. Display is BINARY now
+              (attempted / not) — the old Less…More intensity scale is gone (handoff §5.6). */}
           <View style={styles.card}>
             <View style={styles.heatTop}>
               <Text style={styles.cardEyebrow}>LAST 4 WEEKS</Text>
               <View style={styles.row1}>
-                <Text style={styles.legendText}>Less</Text>
-                <View style={[styles.legendSq, { backgroundColor: T.surfaceAlt }]} />
-                <View style={[styles.legendSq, { backgroundColor: `${TEAL.solid}55` }]} />
                 <View style={[styles.legendSq, { backgroundColor: TEAL.solid }]} />
-                <Text style={styles.legendText}>More</Text>
+                <Text style={styles.legendText}>attempted</Text>
+                <View
+                  style={[
+                    styles.legendSq,
+                    { backgroundColor: 'transparent', borderStyle: 'dashed', borderColor: T.line },
+                  ]}
+                />
+                <Text style={styles.legendText}>upcoming</Text>
               </View>
             </View>
             <View style={styles.heatBody}>
               <View style={styles.heatDayLabels}>
                 {home.heatDayLabels.map((d: string, i: number) => (
-                  // Label EVERY row — the API now sends a day_label per day (e.g. "Fr"), one per
+                  // Label EVERY row — the API sends a day_label per day (e.g. "Fr"), one per
                   // grid row (7 rows). Each slot is fixed-height so it stays aligned 1:1 with the grid.
                   // eslint-disable-next-line react/no-array-index-key -- fixed 7 rows; labels can repeat (S/S, T/T)
                   <Text key={i} style={styles.heatDayLabel}>
@@ -292,8 +416,11 @@ export const ChallengesHubScreen = (): JSX.Element => {
                 {Array.from({ length: 7 }).map((_, day) => (
                   <View key={day} style={{ flexDirection: 'row', gap: 4 }}>
                     {Array.from({ length: HEAT_WEEKS }).map((__, w) => {
-                      const v = home.heatmap[w * 7 + day] ?? 0;
-                      const bg = v === 0 ? T.surfaceAlt : v === 1 ? `${TEAL.solid}55` : TEAL.solid;
+                      const cell = home.heat[w * 7 + day];
+                      // A day that hasn't happened yet is drawn dashed-empty — NEVER as a
+                      // missed day, which is what a plain empty cell would imply.
+                      const future = cell?.future === true;
+                      const on = cell?.on === true;
                       return (
                         <View
                           key={w}
@@ -301,9 +428,14 @@ export const ChallengesHubScreen = (): JSX.Element => {
                             width: 14,
                             height: 14,
                             borderRadius: 3,
-                            backgroundColor: bg,
+                            backgroundColor: on
+                              ? TEAL.solid
+                              : future
+                                ? 'transparent'
+                                : T.surfaceAlt,
                             borderWidth: 1,
-                            borderColor: v === 0 ? T.line : 'transparent',
+                            borderStyle: future ? 'dashed' : 'solid',
+                            borderColor: on ? 'transparent' : T.line,
                           }}
                         />
                       );
@@ -314,7 +446,9 @@ export const ChallengesHubScreen = (): JSX.Element => {
               <View style={styles.heatSummary}>
                 <Text style={styles.heatBig}>
                   {home.heatActiveDays}
-                  <Text style={styles.heatBigSub}>/{home.heatmap.length}</Text>
+                  {/* Denominator is days SO FAR, not 28 — counting future days would make
+                      every week start out looking like a failure. */}
+                  <Text style={styles.heatBigSub}>/{home.heatDaysSoFar}</Text>
                 </Text>
                 <Text style={styles.heatNote}>active days · best run {home.heatBestRun}</Text>
               </View>
@@ -385,7 +519,10 @@ export const ChallengesHubScreen = (): JSX.Element => {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.lbHeadTitle}>Leaderboard</Text>
-                <Text style={styles.lbHeadSub}>your section · {home.totalStudents} ranked</Text>
+                {/* All time now, not the current month (handoff §5.2). */}
+                <Text style={styles.lbHeadSub}>
+                  your section · all time · {home.totalStudents} ranked
+                </Text>
               </View>
             </View>
             {top8.map((r: LeaderRowVM, i: number) => (
@@ -407,9 +544,15 @@ export const ChallengesHubScreen = (): JSX.Element => {
             </Touchable>
           </View>
 
-          {/* PAST QUESTIONS */}
+          {/* PAST QUESTIONS — the old All / Aptitude / Coding segment is GONE: the page
+              tab is the filter now (`filter_type` = aptitude on QOD, coding on Coding),
+              so a second overlapping control would just contradict it. Days before today
+              only — today's question appears here tomorrow. */}
           <View>
-            <SecHead label="Past questions" eyebrow="your history · search any" />
+            <SecHead
+              label="Past questions"
+              eyebrow={`your ${coding ? 'coding' : 'aptitude'} history · search any`}
+            />
             <View style={{ gap: 9, marginBottom: 11 }}>
               <View style={styles.searchBox}>
                 <Icon.search size={15} color={T.muted} />
@@ -425,27 +568,6 @@ export const ChallengesHubScreen = (): JSX.Element => {
                     <Icon.x size={14} color={T.mutedSoft} />
                   </Touchable>
                 ) : null}
-              </View>
-              <View style={styles.segment}>
-                {(
-                  [
-                    { k: 'all', label: 'All' },
-                    { k: 'aptitude', label: 'Aptitude' },
-                    { k: 'coding', label: 'Coding' },
-                  ] as const
-                ).map((f) => {
-                  const on = pastFilter === f.k;
-                  return (
-                    <Touchable
-                      key={f.k}
-                      accessibilityLabel={f.label}
-                      onPress={() => setPastFilter(f.k)}
-                      style={[styles.segBtn, on ? styles.segBtnOn : null]}
-                    >
-                      <Text style={[styles.segText, on ? styles.segTextOn : null]}>{f.label}</Text>
-                    </Touchable>
-                  );
-                })}
               </View>
             </View>
             <View style={{ gap: 9 }}>
@@ -516,7 +638,8 @@ export const ChallengesHubScreen = (): JSX.Element => {
               <View style={{ flex: 1 }}>
                 <Text style={styles.sheetTitle}>Leaderboard</Text>
                 <Text style={styles.lbHeadSub}>
-                  Your section · {home.totalStudents} ranked · you #{home.yourRank}
+                  Your section · all time · {home.totalStudents} ranked · you{' '}
+                  {rankLabel(home.yourRank, 'unranked')}
                 </Text>
               </View>
               <Touchable
@@ -571,7 +694,7 @@ const PastRow = ({
   scrollRef: React.RefObject<KeyboardAwareScrollViewRef | null>;
   contentRef: React.RefObject<View | null>;
 }): JSX.Element => {
-  const got = p.solved ? true : p.isCorrect;
+  const got = p.isCorrect;
   const tone = p.kind === 'coding' ? TEAL : ORANGE;
   const rowRef = useRef<View>(null);
 
@@ -690,23 +813,60 @@ const PastRow = ({
               })}
             </View>
           ) : (
-            <View style={styles.row1}>
-              <Icon.check size={13} color={ST.success} />
-              <Text style={styles.solvedText}>You solved this — all tests passed.</Text>
+            // A coding entry (handoff §5.7) carries the GRADED submission instead of
+            // options: a verdict, the % of test cases passed, and the code the student
+            // submitted. One entry per question — the latest accepted graded submit,
+            // else the latest graded submit. Runs are excluded server-side.
+            <View style={{ gap: 9 }}>
+              <View style={styles.row2}>
+                <View
+                  style={[
+                    styles.pastVerdict,
+                    { backgroundColor: got ? ST.successSoft : `${ST.danger}12` },
+                  ]}
+                >
+                  <Text style={[styles.pastVerdictText, { color: got ? ST.success : ST.danger }]}>
+                    {p.submissionStatus || (got ? 'Accepted' : 'Not accepted')}
+                  </Text>
+                </View>
+                {p.score != null ? (
+                  <Text style={styles.pastScore}>{p.score}% of tests passed</Text>
+                ) : null}
+                {p.language ? <Text style={styles.pastScore}>· {p.language}</Text> : null}
+              </View>
+              {p.submittedCode ? (
+                <View style={styles.codeBox}>
+                  <View style={styles.codeBar}>
+                    <Icon.code size={12} color={EDITOR.label} />
+                    <Text style={styles.codeFile}>your submission</Text>
+                  </View>
+                  <ScrollView horizontal contentContainerStyle={{ padding: 11 }}>
+                    <Text style={styles.codeText}>{p.submittedCode}</Text>
+                  </ScrollView>
+                </View>
+              ) : (
+                <Text style={styles.solvedText}>No submitted code stored for this one.</Text>
+              )}
             </View>
           )}
-          <View
-            style={[styles.solBox, { backgroundColor: tone.soft, borderColor: `${tone.solid}33` }]}
-          >
-            <Text style={[styles.solLabel, { color: tone.ink }]}>SOLUTION</Text>
-            {p.solutionUrl ? (
-              <SolutionWebView url={p.solutionUrl} />
-            ) : p.solutionText ? (
-              <Text style={styles.solText}>{p.solutionText}</Text>
-            ) : (
-              <Text style={styles.solText}>No solution available.</Text>
-            )}
-          </View>
+          {/* Aptitude only — a coding entry has no solution page. */}
+          {p.options ? (
+            <View
+              style={[
+                styles.solBox,
+                { backgroundColor: tone.soft, borderColor: `${tone.solid}33` },
+              ]}
+            >
+              <Text style={[styles.solLabel, { color: tone.ink }]}>SOLUTION</Text>
+              {p.solutionUrl ? (
+                <SolutionWebView url={p.solutionUrl} />
+              ) : p.solutionText ? (
+                <Text style={styles.solText}>{p.solutionText}</Text>
+              ) : (
+                <Text style={styles.solText}>No solution available.</Text>
+              )}
+            </View>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -726,6 +886,7 @@ const styles = StyleSheet.create({
   },
   retryText: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: ORANGE.solid },
   row1: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  row2: { flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' },
   rowBetween: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -756,6 +917,24 @@ const styles = StyleSheet.create({
   },
   todayLabel: { fontFamily: FONTS.sansBold, fontSize: 15, color: T.ink },
   todaySub: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted, marginBottom: 13 },
+  emptyCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderStyle: 'dashed',
+    borderRadius: 16,
+    padding: 18,
+    alignItems: 'center',
+    gap: 9,
+  },
+  emptyTitle: { fontFamily: FONTS.sansBold, fontSize: 14.5, color: T.ink, textAlign: 'center' },
+  emptyBody: {
+    fontFamily: FONTS.sans,
+    fontSize: 12.5,
+    color: T.muted,
+    lineHeight: 19,
+    textAlign: 'center',
+  },
   streakNum: { fontFamily: FONTS.monoBold, fontSize: 11.5, color: ORANGE.ink },
   // stats
   statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
@@ -904,18 +1083,33 @@ const styles = StyleSheet.create({
     borderColor: T.line,
     backgroundColor: T.surface,
   },
-  segment: {
+  // challenge-type tabs (header chrome — shown only when coding_enabled == 1)
+  tabBarWrap: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 12,
+    backgroundColor: T.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: T.line,
+  },
+  tabBar: {
     flexDirection: 'row',
     gap: 3,
     backgroundColor: T.surfaceAlt,
     padding: 3,
-    borderRadius: 9,
-    alignSelf: 'flex-start',
+    borderRadius: 10,
   },
-  segBtn: { paddingVertical: 6, paddingHorizontal: 14, borderRadius: 7 },
-  segBtnOn: { backgroundColor: T.surface },
-  segText: { fontFamily: FONTS.sansMedium, fontSize: 12.5, color: T.muted },
-  segTextOn: { fontFamily: FONTS.sansSemibold, color: T.ink },
+  tabBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabBtnOn: { backgroundColor: T.surface },
+  tabText: { fontFamily: FONTS.sansMedium, fontSize: 12.5, color: T.muted },
+  tabTextOn: { fontFamily: FONTS.sansSemibold, color: T.ink },
   pastCard: { backgroundColor: T.surface, borderWidth: 1, borderRadius: 13, overflow: 'hidden' },
   pastBtn: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 13 },
   pastStatus: {
@@ -962,6 +1156,34 @@ const styles = StyleSheet.create({
     letterSpacing: 0.3,
   },
   solvedText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted },
+  // coding past entry
+  pastVerdict: { paddingVertical: 3, paddingHorizontal: 9, borderRadius: 6 },
+  pastVerdictText: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 9.5,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
+  pastScore: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
+  codeBox: {
+    borderRadius: 10,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: EDITOR.border,
+    backgroundColor: EDITOR.bg,
+  },
+  codeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 7,
+    paddingHorizontal: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: EDITOR.border,
+    backgroundColor: EDITOR.head,
+  },
+  codeFile: { fontFamily: FONTS.mono, fontSize: 10.5, color: EDITOR.label },
+  codeText: { fontFamily: FONTS.mono, fontSize: 11.5, lineHeight: 18, color: EDITOR.text },
   solBox: { borderWidth: 1, borderRadius: 10, padding: 11 },
   solLabel: { fontFamily: FONTS.monoBold, fontSize: 9.5, letterSpacing: 0.4, marginBottom: 4 },
   solText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.ink, lineHeight: 19 },

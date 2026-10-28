@@ -90,8 +90,11 @@ export interface ToastOptions {
    * renders behind the keyboard and is unreadable (see IOS_003).
    */
   position?: ToastPosition;
+  /** Keep the toast on screen until `hideToast()` (or the next toast) instead of auto-hiding. */
+  persistent?: boolean;
 }
-type ToastHandler = (message: string, position: ToastPosition) => void;
+/** `message` null = hide the current toast. */
+type ToastHandler = (message: string | null, position: ToastPosition, persistent: boolean) => void;
 let toastHandler: ToastHandler | null = null;
 export const setToastHandler = (handler: ToastHandler | null): void => {
   toastHandler = handler;
@@ -99,7 +102,12 @@ export const setToastHandler = (handler: ToastHandler | null): void => {
 
 /** Lightweight, non-blocking confirmation (e.g. "OTP sent"). Works on iOS + Android. */
 export const showToast = (message: string, options?: ToastOptions): void => {
-  toastHandler?.(message, options?.position ?? 'bottom');
+  toastHandler?.(message, options?.position ?? 'bottom', options?.persistent ?? false);
+};
+
+/** Hide the toast on screen now (used to take down a `persistent` toast). */
+export const hideToast = (): void => {
+  toastHandler?.(null, 'bottom', false);
 };
 
 /** Seconds from now until an IST ("YYYY-MM-DD HH:mm:ss", +05:30) unlock timestamp. */

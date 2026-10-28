@@ -119,6 +119,8 @@ export interface FacultyItem {
   unitId: number | null;
   /** Subject Feedback (feature 8) only: subjects_list — the subjects/faculty to rate. */
   feedbackSubjects: FeedbackSubject[];
+  /** True when this activity is already in My Planner (from getActivityWall `in_planner`) → ✓ not +. */
+  inPlanner: boolean;
 }
 
 /** A notification attachment (feature 26). */

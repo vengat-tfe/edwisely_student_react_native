@@ -82,7 +82,7 @@ export function WallScreen(): JSX.Element {
   const [tab, setTab] = useState<WallTab>('all');
   const [semId, setSemId] = useState<number | undefined>(undefined);
   // Session-local "just added" set — keyed by activity id, for instant ✓ feedback before the
-  // planner refetch lands. Persistent ✓ across refresh comes from `plannedKeys` below.
+  // next wall refetch lands. Persistent ✓ across refresh comes from each activity's `in_planner`.
   const [plan, setPlan] = useState<Set<number>>(new Set());
   // Session-local "just read" set for Announcements — instant "Read ✓" on tap, before markRead's
   // on-success cache patch lands. Durable read status comes from the wall's `seen_results` (→ isRead).
@@ -192,15 +192,10 @@ export function WallScreen(): JSX.Element {
   const subjects: SubjectCount[] = facetsQuery.data?.counts?.subjects ?? [];
   const miscCount = facetsQuery.data?.counts?.misc?.count ?? 0;
 
-  // Activities already in the planner (created via "Add to Planner"), keyed "<feature>:<activity>".
-  // Read from the planner's own tasks so the ✓ survives a refresh and blocks duplicate adds.
-  const plannedQuery = useQuery({
-    queryKey: ['activitywall', 'plannedKeys'],
-    queryFn: plannerApi.getPlannedActivityKeys,
-  });
-  const plannedKeys = useMemo(() => new Set(plannedQuery.data ?? []), [plannedQuery.data]);
-  const isPlanned = (a: FacultyItem): boolean =>
-    plan.has(a.activityId) || plannedKeys.has(`${a.featureId}:${a.activityId}`);
+  // Activities already in the planner. The persistent ✓ comes from each activity's `in_planner`
+  // (served in the getActivityWall payload — no separate getTasksData call); the session-local
+  // `plan` set gives the instant ✓ right after tapping + (before the next wall refetch).
+  const isPlanned = (a: FacultyItem): boolean => plan.has(a.activityId) || a.inPlanner === true;
 
   // Every time the wall regains focus (returning from an activity, another tab, or the app coming
   // back) → silently refetch so faculty-side edits (times, status, new activities) show up without
@@ -467,7 +462,7 @@ export function WallScreen(): JSX.Element {
         // On success, flip the cached item's read flag (seen_results → isRead) across every wall
         // page so the "Read ✓" is reflected in the DATA immediately and survives until the next
         // refetch — not just the session-local `read` set. Guard non-infinite `activitywall`
-        // queries (facets / plannedKeys / phaseCounts) whose data has no `pages`.
+        // queries (facets / phaseCounts) whose data has no `pages`.
         qc.setQueriesData<InfiniteData<{ items: FacultyItem[] }>>(
           { queryKey: ['activitywall'] },
           (data) => {
@@ -507,9 +502,7 @@ export function WallScreen(): JSX.Element {
       }),
     )
       .then((res) => {
-        setPlan((p) => new Set(p).add(a.activityId)); // instant ✓
-        // Re-read planner tasks so the ✓ persists across refresh (and other screens see it).
-        void qc.invalidateQueries({ queryKey: ['activitywall', 'plannedKeys'] });
+        setPlan((p) => new Set(p).add(a.activityId)); // instant ✓ (persistent ✓ comes from in_planner)
         // The Home `tasks_due` KPI (Quick stats' "Due this week") counts this task too — silently
         // refresh it here rather than relying on ROUTE_SECTION's return-to-Home refetch, which
         // only covers going back to Home immediately (else the count stays stale until restart).

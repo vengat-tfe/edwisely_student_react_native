@@ -61,6 +61,10 @@ interface Props {
   readOnly?: boolean;
   /** false → paste/drop are cancelled in the page and reported via onPasteBlocked. */
   allowPaste?: boolean;
+  /** The device clipboard as the caller last read it (the page can't read it itself). With
+   *  `allowPaste` false, a typed run equal to this is blocked as a paste — which catches a SHORT
+   *  paste from the keyboard's clipboard strip that the length backstop would let through. */
+  clipboardText?: string;
   fontSize?: number;
   lineHeight?: number;
   onChange: (value: string) => void;
@@ -94,6 +98,7 @@ export const CodeMirrorEditor = memo(
       fonts = DEFAULT_FONTS,
       readOnly = false,
       allowPaste = false,
+      clipboardText,
       fontSize = 13,
       lineHeight = 20,
       onChange,
@@ -181,6 +186,11 @@ export const CodeMirrorEditor = memo(
     useEffect(() => {
       run(`window.__cm && window.__cm.setReadOnly(${readOnly ? 'true' : 'false'}); true;`);
     }, [readOnly, run]);
+
+    useEffect(() => {
+      if (clipboardText == null) return;
+      run(`window.__cm && window.__cm.setClipboard(${JSON.stringify(clipboardText)}); true;`);
+    }, [clipboardText, run]);
 
     const handleMessage = (e: WebViewMessageEvent): void => {
       let msg: Incoming;

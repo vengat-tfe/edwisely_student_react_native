@@ -18,9 +18,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 
 import { env } from '@core/config/env';
-import { Loader, Touchable } from '@core/components';
+import { Loader } from '@core/components';
 
-import { Icon } from '../Icons';
 import { useRequesterIdentity } from '../hooks/useTickets';
 import { FONTS, T } from '../theme';
 
@@ -177,11 +176,9 @@ export const ChatDialog = ({ visible, onClose }: Props): JSX.Element | null => {
             <Text style={styles.loadingText}>Connecting you to support…</Text>
           </View>
         )}
-
-        {/* Reliable close — floats over the widget's top-right corner. */}
-        <Touchable accessibilityLabel="Close chat" onPress={onClose} style={styles.closeBtn}>
-          <Icon.x size={16} color="#FFFFFF" />
-        </Touchable>
+        {/* No app-drawn close button here: Freshchat renders its OWN close X in its header
+            (firing `widget:closed` → onClose below), and tapping the backdrop closes too — an
+            extra floating X just stacked a 2nd close button over Freshchat's. */}
       </Animated.View>
     </View>
   );
@@ -209,17 +206,6 @@ const styles = StyleSheet.create({
     }),
   },
   web: { flex: 1, backgroundColor: T.surface },
-  closeBtn: {
-    position: 'absolute',
-    top: 10,
-    right: 10,
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: 'rgba(38,36,32,0.9)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   loaderWrap: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',

@@ -16,6 +16,7 @@ import { useTheme } from '@core/theme';
 import {
   handleNotificationTap,
   type InAppNotification,
+  isExamOnScreen,
   setNotificationHandler,
   showNotification,
 } from '@core/utils';
@@ -44,8 +45,14 @@ export const NotificationBanner = (): JSX.Element | null => {
   const counter = useRef(0);
 
   // Register the showNotification() seam.
+  //
+  // Suppressed while an exam is on screen: a banner over a live test is a distraction, it can
+  // put notification CONTENT in front of a student mid-exam, and tapping it used to navigate
+  // straight out of the attempt. Dropped rather than queued — a banner is a transient nudge,
+  // and the tap that matters is still held by usePushNotificationRedirect and opens afterwards.
   useEffect(() => {
     setNotificationHandler((n) => {
+      if (isExamOnScreen()) return;
       counter.current += 1;
       setBanner({ ...n, n: counter.current });
     });

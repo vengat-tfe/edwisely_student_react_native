@@ -24,6 +24,7 @@ import {
   Screen,
   Touchable,
 } from '@core/components';
+import { ApiError } from '@core/api';
 import { env } from '@core/config/env';
 import { useTranslation } from '@core/i18n';
 import { preflightText, showAlert, showToast } from '@core/utils';
@@ -31,7 +32,7 @@ import { useAppDispatch } from '@store/hooks';
 
 import { Icon } from '../components/icons';
 import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
-import { codingAssessmentApi } from '../services/codingAssessmentApi';
+import { codingAssessmentApi, parseServerTime } from '../services/codingAssessmentApi';
 import { initSession } from '../store/slice';
 import { T, FONTS, formatDurationMin } from '../theme';
 import type { CodingAssessmentStackParamList, CodingTest, Language, Problem } from '../types';
@@ -65,6 +66,29 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const [agreed, setAgreed] = useState(false);
+
+  // Window gate — same rule as the Objective intro screen: outside the test's start/end window
+  // Start is disabled and says why. Without it a scheduled test opened from its push
+  // notification let the student tap Start, and opening it failed with "Not Found". Uses the
+  // server's clock (offset captured with the details), and re-checks every few seconds so the
+  // button unlocks by itself the moment a scheduled test opens.
+  const [clock, setClock] = useState(() => Date.now());
+  const startMs = parseServerTime(test?.startTime);
+  const endMs = parseServerTime(test?.endTime);
+  const startedAlready = !!test?.alreadyStarted || !!attempted;
+  const nowMs = clock + (test?.serverOffsetMs ?? 0);
+  const gate: { message: string; label: string } | null =
+    endMs != null && nowMs >= endMs
+      ? { message: 'This test has closed.', label: 'Closed' }
+      : !startedAlready && startMs != null && nowMs < startMs
+        ? { message: 'This test has not started yet.', label: 'Not started' }
+        : null;
+  const gated = gate != null;
+  useEffect(() => {
+    if (!gated) return undefined;
+    const tick = setInterval(() => setClock(Date.now()), 5000);
+    return () => clearInterval(tick);
+  }, [gated]);
 
   // Status bar ICON style. The bar is transparent (edge-to-edge) and the gradient hero now
   // paints behind it, so the default dark icons would sit black-on-plum. Set here rather than
@@ -200,8 +224,14 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
         old ? { ...old, problems } : old,
       );
     } catch (e) {
+      // An ApiError's `message` is only its i18n key (e.g. "errors.notFound") — the readable
+      // text is in `details`.
+      const detail = e instanceof ApiError && typeof e.details === 'string' ? e.details : null;
       showAlert(
-        e instanceof Error ? e.message : 'Failed to load problems. Please try again.',
+        detail ??
+          (e instanceof Error && !(e instanceof ApiError)
+            ? e.message
+            : 'Failed to load problems. Please try again.'),
         undefined,
         'Unable to Start',
       );
@@ -304,10 +334,14 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       ? [
           {
             icon: 'refresh',
-            label: String(t('codingAssessment.attemptsUsed')),
-            // Split so the number that matters — how many the student has spent — carries the
-            // full stat size, and the limit trails it as a smaller denominator.
-            value: String(test.attemptsUsed ?? 0),
+            label: String(t('codingAssessment.attempt')),
+            // The attempt the student is on (or about to start), like the web and the Objective
+            // module — not the count already used, which read "0/3" on the first start and on
+            // every resume. A resume is the current attempt (at least 1); a fresh entry is the
+            // next one.
+            value: String(
+              startedAlready ? Math.max(test.attemptsUsed ?? 0, 1) : (test.attemptsUsed ?? 0) + 1,
+            ),
             // REOPENED: faculty granted entry past the limit, so `used` exceeds `max` and the
             // denominator becomes nonsense — "5/4" reads as a bug. Show what actually happened
             // instead; the count on its own is still the useful half.
@@ -428,16 +462,23 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
           </View>
         )}
 
-        {/* Agree row */}
-        <Touchable
-          onPress={() => setAgreed((v) => !v)}
-          style={[styles.agreeRow, agreed && styles.agreeRowOn]}
-        >
-          <View style={[styles.checkbox, agreed && styles.checkboxOn]}>
-            {agreed && <Icon name="check" size={13} color="#fff" strokeWidth={2.4} />}
+        {/* Agree row — replaced by the reason when the test isn't open (same as Objective). */}
+        {gate ? (
+          <View style={styles.warnBanner}>
+            <Icon name="clock" size={18} color={T.warning} />
+            <Text style={styles.warnTx}>{gate.message}</Text>
           </View>
-          <Text style={styles.agreeTx}>{t('codingAssessment.agree')}</Text>
-        </Touchable>
+        ) : (
+          <Touchable
+            onPress={() => setAgreed((v) => !v)}
+            style={[styles.agreeRow, agreed && styles.agreeRowOn]}
+          >
+            <View style={[styles.checkbox, agreed && styles.checkboxOn]}>
+              {agreed && <Icon name="check" size={13} color="#fff" strokeWidth={2.4} />}
+            </View>
+            <Text style={styles.agreeTx}>{t('codingAssessment.agree')}</Text>
+          </Touchable>
+        )}
       </ScrollView>
 
       {/* Sticky CTA */}
@@ -446,9 +487,9 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
           onPress={handleStart}
           style={[
             styles.startBtn,
-            (!agreed || preflightChecking || loadingProblems) && styles.startBtnDisabled,
+            (gated || !agreed || preflightChecking || loadingProblems) && styles.startBtnDisabled,
           ]}
-          disabled={!agreed || preflightChecking || loadingProblems}
+          disabled={gated || !agreed || preflightChecking || loadingProblems}
         >
           {preflightChecking || loadingProblems ? (
             <ActivityIndicator size="small" color="#fff" />
@@ -456,15 +497,17 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
             <Icon name="code" size={16} color="#fff" />
           )}
           <Text style={styles.startBtnTx}>
-            {loadingProblems
-              ? 'Loading test…'
-              : preflightChecking
-                ? 'Checking device…'
-                : t(
-                    test.alreadyStarted || attempted
-                      ? 'codingAssessment.resumeCodingTest'
-                      : 'codingAssessment.startCodingTest',
-                  )}
+            {gate
+              ? gate.label
+              : loadingProblems
+                ? 'Loading test…'
+                : preflightChecking
+                  ? 'Checking device…'
+                  : t(
+                      test.alreadyStarted || attempted
+                        ? 'codingAssessment.resumeCodingTest'
+                        : 'codingAssessment.startCodingTest',
+                    )}
           </Text>
         </Touchable>
       </View>
