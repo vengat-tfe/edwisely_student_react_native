@@ -723,25 +723,29 @@ const GroupSection = ({
     // invite roster separately blocks re-inviting an already-pending student (#17).
     const freeSlots = gs.max - g.members.length;
     const canInviteMore = studentFormed && editable && freeSlots > 0;
-    // Until someone accepts, the creator IS the group — leaving would orphan it, and the
-    // pending invitations would outlive it (there's no cancel/disband endpoint). So the
-    // creator only gets "Leave" once at least one invited member has accepted. Everyone
-    // else can leave whenever the group is still editable.
-    const iAmCreator = g.members.some((m) => m.you && m.role === 'Creator');
+    // Leave shows for anyone — the creator included, even before a single invite is accepted
+    // — while the group is editable (footer below). That's web's behaviour (ISS_132); the backend hands the
+    // group to the next member, and the leave confirmation tells a lone creator that their
+    // pending invitations will be withdrawn.
     const confirmedCount = g.members.filter((m) => !m.pending).length;
-    const canLeave = !iAmCreator || confirmedCount > 1;
     const showMentor = !!mentorOf(p) || canSetMentor(p) || mentorNominationsOf(p).length > 0;
     return (
       <View style={styles.card}>
-        {/* Header — web: "YOUR GROUP · GROUP 2" on one line, formation on the right. */}
-        <View style={styles.groupHead}>
-          <Eyebrow>Your group{g.name?.trim() ? ` · ${g.name.trim()}` : ''}</Eyebrow>
+        {/* Header — "YOUR GROUP" eyebrow + formation on the right, then the group name as
+            the card's title (ISS_38: inlined in the eyebrow it didn't read as a title). */}
+        <View style={[styles.groupHead, g.name?.trim() ? { marginBottom: 4 } : null]}>
+          <Eyebrow>Your group</Eyebrow>
           <Text style={styles.groupSource}>
             {p.mode.kind === 'group' && p.mode.formation === 'faculty-defined'
               ? 'Assigned by faculty'
               : 'Student-formed'}
           </Text>
         </View>
+        {g.name?.trim() ? (
+          <Text style={styles.groupTitle} numberOfLines={2}>
+            {g.name.trim()}
+          </Text>
+        ) : null}
         {/* Members — web lists everyone by name (yourself included) with Confirmed /
             Awaiting; no "You" / "Creator" labels. */}
         <View>
@@ -838,16 +842,14 @@ const GroupSection = ({
                       : 'Editable'}
                   </Text>
                 </View>
-                {canLeave ? (
-                  <Touchable
-                    accessibilityLabel="Leave group"
-                    onPress={h.onLeaveGroup}
-                    style={styles.leaveBtn}
-                  >
-                    <Icon.x size={13} color={ST.danger} />
-                    <Text style={styles.leaveText}>Leave</Text>
-                  </Touchable>
-                ) : null}
+                <Touchable
+                  accessibilityLabel="Leave group"
+                  onPress={h.onLeaveGroup}
+                  style={styles.leaveBtn}
+                >
+                  <Icon.x size={13} color={ST.danger} />
+                  <Text style={styles.leaveText}>Leave</Text>
+                </Touchable>
               </>
             ) : (
               <View style={styles.row1}>
@@ -1133,6 +1135,14 @@ const styles = StyleSheet.create({
   closedBody: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
   groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 11 },
   groupSource: { marginLeft: 'auto', fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft },
+  groupTitle: {
+    fontFamily: FONTS.serif,
+    fontSize: 22,
+    lineHeight: 27,
+    letterSpacing: -0.2,
+    color: T.ink,
+    marginBottom: 8,
+  },
   memberRow: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingVertical: 9 },
   memberDivider: { borderTopWidth: 1, borderTopColor: T.lineSoft },
   memberName: { fontSize: 13.5, fontFamily: FONTS.sansSemibold, color: T.ink },

@@ -31,7 +31,7 @@ import { BRAND_NAME } from '@core/config/brandStrings';
 import { downloadToDevice } from '@core/utils';
 
 import { Avatar, Bar } from '../components';
-import { mentorAllowed, mIni } from '../data/projects';
+import { hasPendingNomination, mentorAllowed, mIni } from '../data/projects';
 import { attachmentHeaders } from '../services/projectsApi';
 import { Icon } from '../Icons';
 import { colorForName, FONTS, inkOn, PT, ST, T } from '../theme';
@@ -504,7 +504,9 @@ export const GroupModal = ({
             ];
             const rowContent = (
               <>
-                <Avatar initials={m.av} size={34} tone={colorForName(m.name)} />
+                {/* One tone for every classmate (ISS_37) — a per-name colour made the list
+                    look inconsistent while picking, as if some rows meant something else. */}
+                <Avatar initials={m.av} size={34} tone={PT} />
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.pickName} numberOfLines={1}>
                     {m.name}
@@ -700,7 +702,9 @@ export const MentorSheet = ({
   // Editing an existing student-sourced nomination (vs. adding a brand-new mentor). In edit
   // mode the sheet is a single PREFILLED form — no tab switcher, no picker / "Add" list —
   // matching web's inline nomination edit (PRJ_STU_030).
-  const editing = !!current && mode === 'student-sourced';
+  // A mentor carried over from Direct mapping (source 'mapped', ISS_27) isn't the student's
+  // nomination — there's nothing of theirs to edit, so they get the full Change flow instead.
+  const editing = !!current && mode === 'student-sourced' && current.source !== 'mapped';
   const activeTab: MentorTab = editing ? 'external' : tab;
   // Name and Organisation are both marked required (*) — enforce exactly that in add AND
   // edit mode. Edit used to accept a blank organisation, so the "*" was a lie (#32).
@@ -816,7 +820,8 @@ export const MentorSheet = ({
             pool.map((m) => {
               const rem = m.capacity - m.taken;
               const cur = current?.poolId === m.id;
-              const full = rem <= 0 && !cur;
+              // openEnded: no slot numbers, but the backend says this mentor isn't full.
+              const full = !m.openEnded && rem <= 0 && !cur;
               const pct = m.capacity > 0 ? Math.round((m.taken / m.capacity) * 100) : 100;
               return (
                 <View key={m.id} style={[styles.poolCard, { opacity: full ? 0.55 : 1 }]}>
@@ -857,18 +862,22 @@ export const MentorSheet = ({
                       </Touchable>
                     )}
                   </View>
-                  <View style={styles.poolBarRow}>
-                    <View style={{ flex: 1 }}>
-                      <Bar
-                        value={pct}
-                        color={rem <= 0 ? ST.danger : rem <= 1 ? ST.warning : ST.success}
-                        height={5}
-                      />
+                  {m.openEnded ? (
+                    <Text style={[styles.poolCap, { marginTop: 8 }]}>Slots available</Text>
+                  ) : (
+                    <View style={styles.poolBarRow}>
+                      <View style={{ flex: 1 }}>
+                        <Bar
+                          value={pct}
+                          color={rem <= 0 ? ST.danger : rem <= 1 ? ST.warning : ST.success}
+                          height={5}
+                        />
+                      </View>
+                      <Text style={styles.poolCap}>
+                        {m.taken}/{m.capacity} · {Math.max(0, rem)} left
+                      </Text>
                     </View>
-                    <Text style={styles.poolCap}>
-                      {m.taken}/{m.capacity} · {Math.max(0, rem)} left
-                    </Text>
-                  </View>
+                  )}
                 </View>
               );
             })
@@ -895,37 +904,51 @@ export const MentorSheet = ({
                 </Touchable>
               ) : null}
             </View>
-            {fac.map((f) => (
-              <View key={f.id} style={styles.facRow}>
-                <Avatar initials={mIni(f.name)} size={32} tone={colorForName(f.name)} />
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.facName}>{f.name}</Text>
-                  {/* The V3 list has no department, so join only the parts present —
+            {fac.map((f) => {
+              const requested = hasPendingNomination(project, {
+                name: f.name,
+                email: f.email,
+                collegeAccountId: f.id,
+              });
+              return (
+                <View key={f.id} style={styles.facRow}>
+                  <Avatar initials={mIni(f.name)} size={32} tone={colorForName(f.name)} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.facName}>{f.name}</Text>
+                    {/* The V3 list has no department, so join only the parts present —
                       never a dangling "Faculty ·". */}
-                  <Text style={styles.poolRole}>
-                    {[f.role, f.dept].filter((v) => v?.trim()).join(' · ')}
-                  </Text>
+                    <Text style={styles.poolRole}>
+                      {[f.role, f.dept].filter((v) => v?.trim()).join(' · ')}
+                    </Text>
+                  </View>
+                  {requested ? (
+                    // Already asked and awaiting faculty approval — no second request (ISS_129).
+                    <View style={[styles.requestBtn, styles.requestBtnDone]}>
+                      <Text style={[styles.requestText, { color: T.muted }]}>Requested</Text>
+                    </View>
+                  ) : (
+                    <Touchable
+                      accessibilityLabel={`Request ${f.name}`}
+                      onPress={() =>
+                        choose({
+                          name: f.name,
+                          role: f.role,
+                          affiliation: [f.dept, COLLEGE].filter((v) => v?.trim()).join(' · '),
+                          email: f.email,
+                          source: 'college',
+                          // college_account_id for nominate_mentor, so the request links to
+                          // the actual faculty account (API contract).
+                          poolId: f.id,
+                        })
+                      }
+                      style={styles.requestBtn}
+                    >
+                      <Text style={styles.requestText}>Request</Text>
+                    </Touchable>
+                  )}
                 </View>
-                <Touchable
-                  accessibilityLabel={`Request ${f.name}`}
-                  onPress={() =>
-                    choose({
-                      name: f.name,
-                      role: f.role,
-                      affiliation: [f.dept, COLLEGE].filter((v) => v?.trim()).join(' · '),
-                      email: f.email,
-                      source: 'college',
-                      // college_account_id for nominate_mentor, so the request links to
-                      // the actual faculty account (API contract).
-                      poolId: f.id,
-                    })
-                  }
-                  style={styles.requestBtn}
-                >
-                  <Text style={styles.requestText}>Request</Text>
-                </Touchable>
-              </View>
-            ))}
+              );
+            })}
             {fac.length === 0 ? (
               <Text style={styles.empty}>
                 {q.trim()
@@ -1819,6 +1842,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  requestBtnDone: { borderColor: T.line, backgroundColor: T.bg },
   requestText: { color: PT.ink, fontSize: 12, fontFamily: FONTS.sansSemibold },
   extHint: { fontSize: 11.5, color: T.muted, lineHeight: 18 },
   fieldLabel: { fontSize: 11, fontFamily: FONTS.sansSemibold, color: T.ink },

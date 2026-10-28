@@ -294,7 +294,23 @@ export const prBufferScopeNote = (p: Project): string | null =>
 const gateBlocker = (steps: Step[], i: number): Step | null => {
   const st = steps[i];
   const prev = i > 0 ? steps[i - 1] : undefined;
-  return st?.gate && prev && prev.sub?.state !== 'graded' ? prev : null;
+  if (!prev) return null;
+  // The backend computes gating itself (checkpoints[].status) — follow it so mobile always
+  // agrees with web (ISS_23): OPEN = submittable, never gate-locked; UPCOMING = gated and the
+  // previous checkpoint isn't graded yet. Our own inference is only the fallback when the
+  // API sends no status.
+  if (st?.apiStatus === 'OPEN') return null;
+  if (st?.apiStatus === 'UPCOMING') return prev;
+  return st?.gate && prev.sub?.state !== 'graded' ? prev : null;
+};
+
+/** The client-side "opens once you submit the previous checkpoint" rule — applied ONLY when
+ *  the backend gives no status. When it does, OPEN means submittable now (API contract). */
+const sequentialBlocker = (steps: Step[], i: number): Step | null => {
+  if (i === 0 || steps[i]?.apiStatus) return null;
+  const prev = steps[i - 1];
+  const ps = prev?.sub?.state;
+  return ps !== 'submitted' && ps !== 'graded' ? (prev ?? null) : null;
 };
 
 export const prStepAvail = (p: Project, steps: Step[], i: number): StepAvail => {
@@ -317,10 +333,7 @@ export const prStepAvail = (p: Project, steps: Step[], i: number): StepAvail => 
     return 'locked';
   }
   if (prDerive(p) === 'scheduled') return 'upcoming';
-  if (i > 0) {
-    const ps = steps[i - 1]?.sub?.state;
-    if (ps !== 'submitted' && ps !== 'graded') return 'upcoming';
-  }
+  if (sequentialBlocker(steps, i)) return 'upcoming';
   return 'open';
 };
 
@@ -333,12 +346,8 @@ export const prOpensMsg = (p: Project, steps: Step[], i: number): string | null 
   }
   if (prDerive(p) === 'scheduled')
     return `Opens when the project starts · ${prFmtDate(p.timeline.startISO)}`;
-  if (i > 0) {
-    const prev = steps[i - 1];
-    const ps = prev?.sub?.state;
-    if (ps !== 'submitted' && ps !== 'graded')
-      return `Opens as soon as you submit “${prev?.title}”.`;
-  }
+  const prev = sequentialBlocker(steps, i);
+  if (prev) return `Opens as soon as you submit “${prev.title}”.`;
   return null;
 };
 
@@ -386,6 +395,49 @@ export const mentorOf = (p: Project) =>
 export const mentorLogOf = (p: Project) => (isGroupP(p) ? p.myGroup?.mentorLog : p.mentorLog) ?? [];
 /** Full student-sourced nomination history (all statuses). */
 export const mentorNominationsOf = (p: Project) => p.mentorNominations ?? [];
+/** ISS_129: is there already a PENDING request for this mentor? A pending nomination is never
+ *  the "current" mentor (it isn't approved yet), so the sheet kept offering "Request" for the
+ *  same faculty and every tap queued another identical request. Match on the college account
+ *  when both sides have it, else email, else name (get_faculties gives only id + name, and
+ *  get_nominations carries no account id). A rejected request can be sent again. */
+const normKey = (v?: string | null): string => (v ?? '').trim().toLowerCase();
+/** ISS_27: when faculty switches a project from Direct mapping to Student-sourced, the
+ *  faculty-mapped mentor is still returned as the current mentor — and it was labelled as the
+ *  student's own nomination, so the sheet opened as "Edit mentor" (one prefilled form for
+ *  THAT mentor, no College list) and the student couldn't invite anyone new. Only the
+ *  students who already had a mapped mentor hit it ("for few students"). A current mentor
+ *  that matches no APPROVED nomination wasn't sourced by the student → mark it faculty-mapped,
+ *  so the sheet offers the full Change flow (College + External). Mutates the fresh query
+ *  result in place. */
+export const settleSourcedMentor = (p: Project): void => {
+  if (mentorMode(p) !== 'student-sourced') return;
+  const m = mentorOf(p);
+  if (!m || m.source !== 'external') return;
+  const nominated = mentorNominationsOf(p).some(
+    (n) =>
+      n.status === 'approved' &&
+      (normKey(n.email) && normKey(m.email)
+        ? normKey(n.email) === normKey(m.email)
+        : normKey(n.name) === normKey(m.name)),
+  );
+  if (nominated) return;
+  const carried = { ...m, source: 'mapped' as const };
+  if (isGroupP(p)) {
+    if (p.myGroup) p.myGroup = { ...p.myGroup, mentor: carried };
+  } else {
+    p.soloMentor = carried;
+  }
+};
+export const hasPendingNomination = (
+  p: Project,
+  m: { name: string; email?: string; collegeAccountId?: string },
+): boolean =>
+  mentorNominationsOf(p).some((n) => {
+    if (n.status !== 'pending') return false;
+    if (n.collegeAccountId && m.collegeAccountId) return n.collegeAccountId === m.collegeAccountId;
+    if (normKey(n.email) && normKey(m.email)) return normKey(n.email) === normKey(m.email);
+    return !!normKey(m.name) && normKey(n.name) === normKey(m.name);
+  });
 /** GROUP projects: the mentor locks the moment ANYONE in the group submits a checkpoint —
  *  matching web ("Mentor is locked after submission"). INDIVIDUAL projects never lock on
  *  submission: web lets the student "set or change this mentor any time before the project

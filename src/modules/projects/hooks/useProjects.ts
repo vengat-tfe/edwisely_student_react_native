@@ -19,7 +19,7 @@ import {
   adaptRejectedInvites,
   adaptStudents,
 } from '../data/adapters';
-import { isGroupP, mentorMode, prDerive } from '../data/projects';
+import { isGroupP, mentorMode, prDerive, settleSourcedMentor } from '../data/projects';
 import { submitCheckpointMultipart, type UploadProgress } from '../services/multipartUpload';
 import { projectsApi } from '../services/projectsApi';
 import type { Classmate, FacultyDir, Mentor, MentorPoolItem, Project, ProjFile } from '../types';
@@ -118,6 +118,7 @@ export const useProjectDetail = (
         // current mentor from nominations when it didn't (a still-pending request).
         if (!p.soloMentor) p.soloMentor = adaptNominationMentor(noms);
       }
+      settleSourcedMentor(p); // ISS_27 — a mentor left over from Direct mapping
       return p;
     },
   });
@@ -141,7 +142,8 @@ export const useMentorPool = (id: string | null, enabled: boolean) =>
         // Hide mentors with no configured slots (0/0) — they can't be claimed and only
         // read as broken to the student (ISS_008). If none remain, the pool tab shows its
         // empty state.
-        .filter((m) => m.capacity > 0),
+        // …unless the backend says it's still open (openEnded — no numbers, not full).
+        .filter((m) => m.capacity > 0 || m.openEnded),
   });
 
 /** Mutations for the open project. Each invalidates ONLY the queries it actually

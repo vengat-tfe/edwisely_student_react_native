@@ -23,18 +23,21 @@ export interface AttachLimits {
 
 const IMG_FORMATS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif'];
 
-/** Decimal units (1 MB = 1,000,000 B) — the same convention iOS Files, Android's file
- *  manager and the backend use. Dividing by 1024² instead showed a 5.08 MB pick as
- *  "4.81 MB", which read as the app corrupting the upload (#024). */
-const MB = 1e6;
+/** The BACKEND's size format — binary units (1 KB = 1024 B, 1 MB = 1024² B), up to two
+ *  decimals, trailing zeros dropped: "8.73 KB", "252.03 KB", "2.13 MB" (what get_project_details
+ *  returns for every attachment). A just-picked file used to be shown in decimal, rounded
+ *  units ("2 KB", "2.2 MB"), so the SAME file's size visibly changed the moment it was
+ *  uploaded and came back from the API (ISS_99). One format end to end now — the card, the
+ *  upload progress line and the per-file limit check all use it. (Supersedes #024's decimal
+ *  choice, which matched the OS file manager but never matched the backend.) */
+const KB = 1024;
+const MB = 1024 * 1024;
+const upTo2 = (n: number): string => String(Math.round(n * 100) / 100);
 export const toSize = (bytes?: number | null): string => {
   if (!bytes || bytes <= 0) return '';
-  if (bytes < 1000) return `${bytes} B`;
-  if (bytes < MB) return `${Math.round(bytes / 1000)} KB`;
-  // ONE decimal, matching what iOS Files / Android's file manager print — 1,150,000 B is
-  // "1.2 MB" there, and showing "1.15 MB" read as a mismatch even though it's the same
-  // number.
-  return `${(bytes / MB).toFixed(1)} MB`;
+  if (bytes < KB) return `${bytes} B`;
+  if (bytes < MB) return `${upTo2(bytes / KB)} KB`;
+  return `${upTo2(bytes / MB)} MB`;
 };
 
 const extOf = (name?: string | null): string => ((name ?? '').split('.').pop() || '').toLowerCase();
@@ -50,8 +53,8 @@ const violation = (
     return `This step accepts ${formats.map((f) => '.' + f).join(', ')} only.`;
   }
   const maxMB = limits?.maxMB ?? 0;
-  // Same decimal MB as the display above, so the number in the error matches the number
-  // shown on the file.
+  // Same binary MB as the display above (and the backend), so the number in the error
+  // matches the number shown on the file.
   if (maxMB > 0 && bytes && bytes > maxMB * MB) {
     return `File is too large — the limit for this step is ${maxMB} MB.`;
   }
@@ -212,6 +215,79 @@ const pickDocuments = async (limits?: AttachLimits): Promise<Picked[]> => {
   if (res.canceled) return [];
   return (res.assets ?? []).map((a) => ({ name: a.name, uri: a.uri, bytes: a.size }));
 };
+
+/** Largest image (after compression) the Written Response will embed. The image travels
+ *  INSIDE the response HTML as a base64 data URI (there's no editor-image upload endpoint),
+ *  so a full-resolution photo would bloat the submission; past this the student is told to
+ *  attach it as a file instead. */
+const EDITOR_IMG_MAX_BYTES = 2 * MB;
+
+/**
+ * ISS_26: image for the Written Response editor's Image tool. Camera or gallery → a
+ * JPEG-compressed data URI the shared editor inlines into the HTML (so it renders the same
+ * on web, mobile and the faculty view without any extra request). Resolves null when the
+ * student cancels, permission is refused, or the image is too large.
+ */
+export const pickEditorImage = (): Promise<string | null> =>
+  new Promise<string | null>((resolve) => {
+    let settled = false;
+    const done = (v: string | null): void => {
+      if (settled) return;
+      settled = true;
+      resolve(v);
+    };
+    const launch = async (source: 'camera' | 'gallery'): Promise<void> => {
+      const ok = await ensureAccess(
+        source === 'camera' ? 'camera' : 'photos',
+        source === 'camera'
+          ? ImagePicker.requestCameraPermissionsAsync
+          : () => ImagePicker.requestMediaLibraryPermissionsAsync(),
+        source === 'camera'
+          ? ImagePicker.getCameraPermissionsAsync
+          : () => ImagePicker.getMediaLibraryPermissionsAsync(),
+        () => undefined,
+      );
+      if (!ok) return done(null);
+      const opts: ImagePicker.ImagePickerOptions = {
+        mediaTypes: ['images'],
+        quality: 0.5,
+        base64: true,
+        exif: false,
+      };
+      const res =
+        source === 'camera'
+          ? await ImagePicker.launchCameraAsync(opts)
+          : await ImagePicker.launchImageLibraryAsync(opts);
+      const a = res.assets?.[0];
+      if (res.canceled || !a?.base64) return done(null);
+      // base64 is 4/3 of the bytes it encodes.
+      const bytes = Math.floor((a.base64.length * 3) / 4);
+      if (bytes > EDITOR_IMG_MAX_BYTES) {
+        showAlert(
+          `This image is ${toSize(bytes)} — too large to place in the response (max ${toSize(EDITOR_IMG_MAX_BYTES)}). Attach it as a file instead.`,
+          undefined,
+          'Image too large',
+        );
+        return done(null);
+      }
+      done(`data:${a.mimeType || 'image/jpeg'};base64,${a.base64}`);
+    };
+    const run = (source: 'camera' | 'gallery'): void => {
+      launch(source).catch(() => done(null));
+    };
+    // Same native multi-button chooser as "Attach files" (the shared dialog has 1–2 buttons).
+    Alert.alert(
+      'Insert image',
+      'Add an image to your written response.',
+      [
+        { text: 'Take a photo', onPress: () => run('camera') },
+        { text: 'Choose from gallery', onPress: () => run('gallery') },
+        { text: 'Cancel', style: 'cancel', onPress: () => done(null) },
+      ],
+      // Android: tapping outside dismisses the alert without a button press.
+      { cancelable: true, onDismiss: () => done(null) },
+    );
+  });
 
 /** Presents the attach chooser; calls onPicked with every valid file from the pick.
  *  Camera/gallery options are only offered when the step allows an image format. */

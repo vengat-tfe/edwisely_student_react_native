@@ -45,6 +45,10 @@ export interface Step {
   id: string;
   title: string;
   gate: boolean;
+  /** The backend's own availability for this checkpoint (get_project_details →
+   *  checkpoints[].status): OPEN = submission allowed · UPCOMING = gated and the previous
+   *  checkpoint isn't graded yet · GRADED. Authoritative when present (ISS_23). */
+  apiStatus?: string;
   description: string;
   dueISO: string;
   formats: string[];
@@ -91,6 +95,8 @@ export interface MentorNomination {
   org?: string;
   role?: string;
   status: MentorNominationStatus;
+  /** College faculty account the request was made for (group payloads carry it). */
+  collegeAccountId?: string;
 }
 
 export type MentorAction = 'added' | 'changed' | 'removed';
@@ -197,6 +203,9 @@ export interface MentorPoolItem {
   email: string;
   capacity: number;
   taken: number;
+  /** No per-mentor number came back, but the pool says this mentor isn't full — claimable
+   *  without a slot count. */
+  openEnded?: boolean;
 }
 
 export interface FacultyDir {
