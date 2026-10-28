@@ -31,7 +31,7 @@ export type ButtonPhase =
   | 'awaiting_results';
 
 export interface FacultyItem {
-  /** String form of activity_id (FlatList key). */
+  /** `${feature_id}-${activity_id}` — unique list key (activity_id alone repeats across features). */
   id: string;
   /** Numeric activity_id — used for navigation + markSeenResults. */
   activityId: number;
