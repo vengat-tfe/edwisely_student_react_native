@@ -41,6 +41,8 @@ export interface SurveyMetaDoc {
   anonymous?: boolean;
   pacing?: { mode?: string; defaultSeconds?: number };
   name?: string;
+  /** What the survey is for, as the faculty wrote it. */
+  description?: string;
   /** shared instant the between-questions pause ends (Firestore Timestamp), when the faculty sets one */
   reveal_ends_at?: unknown;
 }
@@ -64,13 +66,23 @@ export interface SurveyQuestionDoc {
   default_timelimit?: number;
   is_paused?: boolean;
   paused_at?: unknown;
-  options?: { id?: number; name?: string; option_image?: string }[];
-  /** standalone question image (same field the live-assessment tree uses) */
+  /**
+   * The faculty app seeds an option's picture as `option_img` — the same spelling the
+   * REST payload uses. This end was reading `option_image`, so every image option
+   * arrived blank. Both are accepted now rather than betting on one.
+   */
+  options?: { id?: number; name?: string; option_img?: string; option_image?: string }[];
+  /** Standalone question image. Neither app writes one today; accepted under both
+   *  spellings so it works the moment one of them starts. */
+  question_img?: string;
   question_image?: string;
   config?: { labelMin?: string; labelMax?: string; maxWords?: number; placeholder?: string };
 }
 
 export interface SurveyAnswerDoc {
+  /** Which collection the row came from. Student and faculty ids are separate number
+   *  spaces, so an id alone cannot say whose answer this is. */
+  side?: 'student' | 'faculty';
   id: string;
   answered_at?: unknown;
   option_id: number | null;
@@ -100,4 +112,9 @@ export interface SurveyResultData {
   name: string;
   questions_answered: number;
   questions: SurveyResultQuestion[];
+  /** The room's own settings, echoed back with the results. The results screen is also reachable
+   *  from the activity list, which carries no navigation params, so these are what it reads — the
+   *  params are only a head start while the response is still in flight. */
+  anonymous?: boolean;
+  reveal_results?: RevealResults;
 }

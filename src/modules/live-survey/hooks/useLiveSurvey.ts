@@ -430,6 +430,15 @@ export const useLiveSurvey = (session: JoinedSurvey | null, uid: number) => {
       const q = liveQRef.current;
       if (q) setRemainingSec(computeRemaining(q));
       void liveSurveyApi.checkJoinClock(sid, uid).then(applyClockCheck);
+      // Re-measure the offset too, not just re-read the clock. A sleeping device is
+      // exactly where it drifts, and the offset was otherwise taken once at join and
+      // never revisited for the rest of the session.
+      void liveSurveyApi.measureServerOffset(sid, uid).then((offset) => {
+        if (offset === 0 || completedRef.current) return;
+        clockOffsetRef.current = offset;
+        const current = liveQRef.current;
+        if (current) setRemainingSec(computeRemaining(current));
+      });
     });
     return () => sub.remove();
   }, [sid, uid, computeRemaining, applyClockCheck]);
@@ -478,7 +487,9 @@ export const useLiveSurvey = (session: JoinedSurvey | null, uid: number) => {
       current && docs
         ? tally(
             current,
-            docs.filter((d) => d.id !== String(uid)),
+            // Everyone but this student. Matched on side as well as id: a faculty
+            // answerer can carry the same number as a student.
+            docs.filter((d) => !(d.side !== 'faculty' && d.id === String(uid))),
           )
         : null,
     [current, docs, uid],
@@ -519,6 +530,8 @@ export const useLiveSurvey = (session: JoinedSurvey | null, uid: number) => {
 
   return {
     phase,
+    /** What the faculty said the survey is for, seeded into the room with its name. */
+    description: meta?.description?.trim() || null,
     /** raw bank size — every question the faculty authored */
     total,
     /** 1-based current_question (0 / -1 = not started) */

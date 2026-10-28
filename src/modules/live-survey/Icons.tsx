@@ -36,6 +36,7 @@ export const Icon = {
   chevronLeft: make('M15 6l-6 6 6 6'),
   check: make('M5 12l4 4 10-10'),
   arrowRight: make('M5 12h14M13 6l6 6-6 6'),
+  expand: make('M9 3H3v6', 'M15 21h6v-6', 'M3 3l7 7', 'M21 21l-7-7'),
   shield: make('M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z'),
   chat: make('M4 5h16v11H9l-4 4V5z', 'M8 9.5h8M8 12.5h5'),
   docs: make('M5 3h11l4 4v14H5z', 'M15 3v5h5', 'M9 13h7M9 17h7M9 9h3'),

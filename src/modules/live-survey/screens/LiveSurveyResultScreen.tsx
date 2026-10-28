@@ -17,11 +17,11 @@ import Svg, { Circle, Defs, LinearGradient, Polygon, Rect, Stop } from 'react-na
 
 import { ErrorState, Loader, Touchable } from '@core/components';
 import { selectAuthProfile } from '@modules/auth';
-import { RichText } from '@modules/live-interactive-teaching';
+import { ImageViewer, RichText } from '@modules/live-interactive-teaching';
 import { useAppSelector } from '@store/hooks';
 
 import { decodeDoc, hasAnswer, needsRichRender, toResultView, type ResultView } from '../answers';
-import { SurveyResult } from '../components';
+import { IMAGE_MAX_HEIGHT, SurveyResult } from '../components';
 import { Icon } from '../Icons';
 import { useLiveSurveyResult } from '../hooks/useLiveSurveyResult';
 import { SV_EMOJI, SV_LIKERT } from '../scales';
@@ -239,14 +239,21 @@ function QuestionTitle({
   html,
   plain,
   index,
+  onImage,
 }: {
   html: string;
   plain: string;
   index: number;
+  onImage?: (uri: string) => void;
 }): JSX.Element {
   return needsRichRender(html) ? (
     <View style={s.revQText}>
-      <RichText value={html} fontSize={12.5} />
+      <RichText
+        value={html}
+        fontSize={12.5}
+        onImagePress={onImage}
+        maxImageHeight={IMAGE_MAX_HEIGHT}
+      />
     </View>
   ) : (
     <Text style={[s.revQ, s.revQText]}>{plain || `Question ${index + 1}`}</Text>
@@ -372,7 +379,15 @@ const othersTally = (v: ResultView): SurveyTally => {
 };
 
 /** Web-style class results for one question: YOU-tagged bars / cloud / answers. */
-function ClassReviewCard({ v, index }: { v: ResultView; index: number }): JSX.Element {
+function ClassReviewCard({
+  v,
+  index,
+  onImage,
+}: {
+  v: ResultView;
+  index: number;
+  onImage: (uri: string) => void;
+}): JSX.Element {
   const answered = hasAnswer(v.mine);
   const accent = answered ? tone.solid : T.mutedSoft;
   const { question: q } = v;
@@ -386,12 +401,18 @@ function ClassReviewCard({ v, index }: { v: ResultView; index: number }): JSX.El
         <View style={s.revBody}>
           <View style={s.revQRow}>
             <Text style={s.revQNum}>{index + 1}.</Text>
-            <QuestionTitle html={q.promptHtml} plain={q.prompt} index={index} />
+            <QuestionTitle html={q.promptHtml} plain={q.prompt} index={index} onImage={onImage} />
           </View>
           {!answered ? <Text style={s.notAnswered}>You didn&apos;t answer this one</Text> : null}
           <View style={s.classBody}>
             {v.tally.respondents > 0 ? (
-              <SurveyResult q={q} mine={v.mine} tone={tone} tally={othersTally(v)} />
+              <SurveyResult
+                q={q}
+                mine={v.mine}
+                tone={tone}
+                tally={othersTally(v)}
+                onImagePress={onImage}
+              />
             ) : (
               <Text style={s.noOne}>No one answered this question.</Text>
             )}
@@ -407,10 +428,12 @@ function ReviewCard({
   v,
   index,
   hideClass,
+  onImage,
 }: {
   v: ResultView;
   index: number;
   hideClass: boolean;
+  onImage: (uri: string) => void;
 }): JSX.Element {
   const answered = hasAnswer(v.mine);
   const accent = answered ? tone.solid : T.mutedSoft;
@@ -448,7 +471,7 @@ function ReviewCard({
         <View style={s.revBody}>
           <View style={s.revQRow}>
             <Text style={s.revQNum}>{index + 1}.</Text>
-            <QuestionTitle html={q.promptHtml} plain={q.prompt} index={index} />
+            <QuestionTitle html={q.promptHtml} plain={q.prompt} index={index} onImage={onImage} />
           </View>
           <Text style={[s.revAns, { color: accent }]}>
             Your answer: <Text style={s.revAnsStrong}>{answerLabel(v)}</Text>
@@ -470,7 +493,12 @@ function ReviewCard({
                   <Text style={s.revOptLetter}>{letter(ci)}.</Text>
                   {c.html && needsRichRender(c.html) ? (
                     <View style={s.revOptRich}>
-                      <RichText value={c.html} fontSize={12} />
+                      <RichText
+                        value={c.html}
+                        fontSize={12}
+                        onImagePress={onImage}
+                        maxImageHeight={IMAGE_MAX_HEIGHT}
+                      />
                     </View>
                   ) : (
                     <Text style={s.revOptText}>{c.label}</Text>
@@ -509,11 +537,21 @@ export function LiveSurveyResultScreen(): JSX.Element {
   const insets = useSafeAreaInsets();
   const { params } = useRoute<RouteProp<LiveSurveyStackParamList, 'LiveSurveyResult'>>();
   const result = useLiveSurveyResult(params.surveyId);
-  const anonymous = params.anonymous === true;
+  // Prefer what the backend says over the navigation params: arriving from the activity list
+  // ("View Results") passes no params at all, and reading them alone made an anonymous survey
+  // look like a named one — which would have shown other people's answers.
+  const anonymous = result.data?.anonymous ?? params.anonymous === true;
   // Anonymous still shows the class results (web: "Here's what the class said"); only
   // results visibility "Never" hides them.
-  const hideClass = params.reveal === 'never';
+  // Anonymous hides the whole class view, not just names — the same rule the Live Interactive
+  // Teaching poll already follows ("the answer is counted, results shared by faculty"). Hiding
+  // the name is not the same as being unattributable: with a handful of respondents, one visible
+  // answer plus your own identifies the author. The student still sees everything they wrote.
+  const hideClass = anonymous || (result.data?.reveal_results ?? params.reveal) === 'never';
   const [tab, setTab] = useState<TabKey>('overview');
+  // A tapped image in a question or an option, shown full screen — the answering screen
+  // has had this since the start; the results page had no way to open one at all.
+  const [viewer, setViewer] = useState<string | null>(null);
   const uid = useAppSelector(selectAuthProfile)?.user_id ?? 0;
 
   // getLiveSurveyResult returns only ONE option in `my_answer` for a multi-select
@@ -621,20 +659,18 @@ export function LiveSurveyResultScreen(): JSX.Element {
                     <Text style={s.tileNum}>{pct}%</Text>
                   </View>
                   <View style={s.tile}>
-                    <Text style={s.tileLbl}>ANSWERED</Text>
-                    <Text style={[s.tileNum, { color: T.muted }]}>
-                      {answered}/{total}
-                    </Text>
+                    <Text style={s.tileLbl}>QUESTIONS</Text>
+                    <Text style={s.tileNum}>{total}</Text>
                   </View>
                 </View>
-                <View style={s.breakRow}>
-                  <View style={s.breakTile}>
-                    <Text style={[s.breakNum, { color: tone.solid }]}>{answered}</Text>
-                    <Text style={s.breakLbl}>Answered</Text>
+                <View style={s.tileRow}>
+                  <View style={s.tile}>
+                    <Text style={s.tileLbl}>ANSWERED</Text>
+                    <Text style={s.tileNum}>{answered}</Text>
                   </View>
-                  <View style={s.breakTile}>
-                    <Text style={[s.breakNum, { color: T.muted }]}>{skipped}</Text>
-                    <Text style={s.breakLbl}>Skipped</Text>
+                  <View style={s.tile}>
+                    <Text style={s.tileLbl}>SKIPPED</Text>
+                    <Text style={s.tileNum}>{skipped}</Text>
                   </View>
                 </View>
               </>
@@ -642,9 +678,9 @@ export function LiveSurveyResultScreen(): JSX.Element {
               <View style={s.revList}>
                 {views.map((v, i) =>
                   hideClass ? (
-                    <ReviewCard key={v.question.id} v={v} index={i} hideClass />
+                    <ReviewCard key={v.question.id} v={v} index={i} hideClass onImage={setViewer} />
                   ) : (
-                    <ClassReviewCard key={v.question.id} v={v} index={i} />
+                    <ClassReviewCard key={v.question.id} v={v} index={i} onImage={setViewer} />
                   ),
                 )}
               </View>
@@ -662,6 +698,9 @@ export function LiveSurveyResultScreen(): JSX.Element {
           <Text style={[s.primaryLabel, { color: inkOn(tone.solid) }]}>Back to home</Text>
         </Touchable>
       </View>
+
+      {/* Root-level overlay, matching the answering screen. */}
+      {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
     </View>
   );
 }
@@ -764,18 +803,6 @@ const s = StyleSheet.create({
   },
   tileLbl: { fontFamily: FONTS.mono, fontSize: 9, color: T.mutedSoft, letterSpacing: 0.3 },
   tileNum: { fontFamily: FONTS.monoBold, fontSize: 20, color: T.ink, marginTop: 3 },
-  breakRow: { flexDirection: 'row', gap: 9 },
-  breakTile: {
-    flex: 1,
-    backgroundColor: T.surface,
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  breakNum: { fontFamily: FONTS.monoBold, fontSize: 22 },
-  breakLbl: { fontFamily: FONTS.sans, fontSize: 11, color: T.muted, marginTop: 3 },
 
   // questions
   revList: { gap: 9 },

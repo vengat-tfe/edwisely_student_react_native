@@ -49,6 +49,11 @@ const metaPath = (sid: string): string => `${root(sid)}/metadata/info`;
 const questionsPath = (sid: string): string => `${root(sid)}/Questions`;
 const questionPath = (sid: string, qid: number): string => `${questionsPath(sid)}/${qid}`;
 const answersPath = (sid: string, qid: number): string => `${questionsPath(sid)}/${qid}/students`;
+/** Faculty answering a colleague's survey write here, in their own collection beside
+ *  the students'. The live tally has to read both or it disagrees with the stored
+ *  results, which the backend aggregates across the two. */
+const facultyAnswersPath = (sid: string, qid: number): string =>
+  `${questionsPath(sid)}/${qid}/faculty`;
 const answerPath = (sid: string, qid: number, uid: number): string =>
   `${answersPath(sid, qid)}/${uid}`;
 const studentsPath = (sid: string): string => `${root(sid)}/students`;
@@ -80,6 +85,16 @@ const readableTs = (v: unknown): string | null => {
 // must be wrong (set to the past), so we fall back to a full timelimit instead of an absurd timer.
 const MAX_GETREADY_LEAD_SEC = 120;
 
+/**
+ * How far ahead the faculty opens a question — the "get ready" gap between questions.
+ *
+ * It is fixed on the host (there is no setting for it) and the host clamps its own countdown to
+ * it, so the lead-in shown here is clamped to the same ceiling. Rounding alone is not enough:
+ * a device sitting a little over half a second behind the server still rounds 10.6 up to 11, and
+ * a student reading 11 beside a faculty reading 10 is exactly what was reported.
+ */
+const QUESTION_TRANSITION_SEC = 10;
+
 /** Seconds allowed for a question: its own `timelimit`, else the session default; null = untimed. */
 export const timelimitOf = (q: SurveyQuestionDoc, defaultSeconds: number): number | null => {
   if ((q.timelimit ?? 0) > 0) return q.timelimit!;
@@ -108,9 +123,21 @@ export const remainingSecFor = (
   const pausedMs = q.is_paused ? tsToMillis(q.paused_at) : null;
   const leftMs = limit * 1000 - ((pausedMs ?? nowMs) - publishedMs);
   if (leftMs <= 0) return 0;
-  const remaining = Math.ceil(leftMs / 1000);
-  if (remaining > limit + MAX_GETREADY_LEAD_SEC) return limit;
-  return remaining;
+  // Anything above the timelimit is the lead-in between questions, and it is ROUNDED rather than
+  // ceiled, then clamped to the gap the host actually uses. Ceiling turned a ten-second lead-in
+  // into "11" whenever a few hundred milliseconds of jitter survived the offset measurement;
+  // rounding reads the intended whole second, and the clamp covers the rest of the skew so the
+  // two screens can never disagree. The answering countdown below still ceils, so a question
+  // never looks like it has less time left than it really has.
+  const leadMs = leftMs - limit * 1000;
+  if (leadMs > 0) {
+    const leadSec = Math.round(leadMs / 1000);
+    // A lead this long is a wrong device clock, not a scheduled gap — show the question as open
+    // rather than a countdown that would never reach zero.
+    if (leadSec > MAX_GETREADY_LEAD_SEC) return limit;
+    return limit + Math.min(QUESTION_TRANSITION_SEC, leadSec);
+  }
+  return Math.ceil(leftMs / 1000);
 };
 
 /** Mid-session clock guard: the (offset-corrected) device clock is far BEFORE the publish time,
@@ -274,21 +301,36 @@ export const liveSurveyApi = {
    */
   measureServerOffset: async (sid: string, uid: number): Promise<number> => {
     const path = studentPath(sid, uid);
-    const t0 = Date.now();
-    try {
-      await firebase.firestore.setDoc<Partial<SurveyStudentDoc>>(path, {
-        client_clock_ping: firebase.firestore.serverTimestamp(),
-      });
-      const doc = await firebase.firestore.getDoc<SurveyStudentDoc>(path);
-      const serverMs = tsToMillis(doc?.client_clock_ping ?? null);
-      if (serverMs == null) return 0;
-      const t1 = Date.now();
-      const offset = Math.round(serverMs - (t0 + t1) / 2);
-      fsLog(`clock offset ← ${sid}`, { serverMs, roundTripMs: t1 - t0, offset });
-      return offset;
-    } catch {
-      return 0;
+    // Tried more than once. A single attempt that came back without a resolved
+    // timestamp — a cached read, a write still in flight — returned 0, which does not
+    // mean "no drift", it means "not measured": the countdown then ran on the device's
+    // own clock and a phone a few seconds out showed a lead-in nobody else saw.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const t0 = Date.now();
+      try {
+        await firebase.firestore.setDoc<Partial<SurveyStudentDoc>>(path, {
+          client_clock_ping: firebase.firestore.serverTimestamp(),
+        });
+        const doc = await firebase.firestore.getDoc<SurveyStudentDoc>(path);
+        const serverMs = tsToMillis(doc?.client_clock_ping ?? null);
+        if (serverMs != null) {
+          const t1 = Date.now();
+          const offset = Math.round(serverMs - (t0 + t1) / 2);
+          fsLog(`clock offset ← ${sid}`, {
+            serverMs,
+            roundTripMs: t1 - t0,
+            offset,
+            attempt: attempt + 1,
+          });
+          return offset;
+        }
+      } catch {
+        // fall through to the next attempt
+      }
+      await new Promise((r) => setTimeout(r, 400));
     }
+    fsLog(`clock offset unresolved ← ${sid}`, {});
+    return 0;
   },
 
   /** The answer doc the live room tallies. Awaited — the UI locks only once it lands. */
@@ -356,9 +398,37 @@ export const liveSurveyApi = {
       cb(q);
     }),
 
-  /** Every answer doc for one question — this student's own lock state + the class tally. */
-  listenAnswers: (sid: string, qid: number, cb: (docs: SurveyAnswerDoc[]) => void): (() => void) =>
-    firebase.firestore.onCollection<SurveyAnswerDoc>(answersPath(sid, qid), cb),
+  /**
+   * Every answer doc for one question — this student's own lock state + the class tally.
+   *
+   * Both collections, students AND faculty. The live percentages used to count students
+   * only while the results page counted everyone, so the same question showed one split
+   * during the survey and another after it.
+   */
+  listenAnswers: (
+    sid: string,
+    qid: number,
+    cb: (docs: SurveyAnswerDoc[]) => void,
+  ): (() => void) => {
+    let students: SurveyAnswerDoc[] = [];
+    let faculty: SurveyAnswerDoc[] = [];
+    const emit = (): void => cb([...students, ...faculty]);
+    const offS = firebase.firestore.onCollection<SurveyAnswerDoc>(answersPath(sid, qid), (rows) => {
+      students = rows.map((r) => ({ ...r, side: 'student' as const }));
+      emit();
+    });
+    const offF = firebase.firestore.onCollection<SurveyAnswerDoc>(
+      facultyAnswersPath(sid, qid),
+      (rows) => {
+        faculty = rows.map((r) => ({ ...r, side: 'faculty' as const }));
+        emit();
+      },
+    );
+    return () => {
+      offS();
+      offF();
+    };
+  },
 
   /** Lobby "N joined" — a joiner counts while `joined` or `in-progress`. */
   listenJoined: (sid: string, cb: (count: number) => void): (() => void) =>

@@ -5,6 +5,8 @@
 //   option ids + one REST call per option · yes-no → "Yes"/"No" · rating-5,
 //   likert-5, emoji → "1"…"5" (1-based POSITION, never the label) · nps → "0"…"10"
 //   · word-cloud / short-text → trimmed text.
+import { rewriteHtmlImageUrls } from '@core/utils';
+
 import { SV_EMOJI, SV_LIKERT } from './scales';
 import type {
   SubmitAnswerBody,
@@ -54,6 +56,32 @@ export const plainText = (html: string | null | undefined): string =>
  * (bold prompt) text style. Only real content plain text can't show goes rich: code, LaTeX,
  * images, tables, lists, inline formatting (bold/italic/sub/sup/…).
  */
+/**
+ * Per-word and per-answer character limits. The same numbers the faculty app enforces, because
+ * an answer longer than the faculty's own field accepts is one the host can type but a student
+ * cannot — and the stored column is shared.
+ */
+export const WORD_MAX = 20;
+export const TEXT_MAX = 300;
+
+/**
+ * Words a word cloud takes when the question does not say.
+ *
+ * The faculty editor has always SHOWN two as the chosen chip, so two is what an author who never
+ * touched the control believes they set; older questions simply never had it written down.
+ */
+export const DEFAULT_MAX_WORDS = 2;
+
+/**
+ * The first `<img>` src in an authored body, with the same URL fixing the renderer applies, so
+ * the preview opens exactly the picture that is on screen. Null when the body has no image.
+ */
+export const firstImageSrc = (html: string | null | undefined): string | null => {
+  if (!html) return null;
+  const m = /<img[^>]+src\s*=\s*["']([^"']+)["']/i.exec(rewriteHtmlImageUrls(html));
+  return m?.[1] ?? null;
+};
+
 export const needsRichRender = (html: string | null | undefined): boolean => {
   const s = html ?? '';
   if (/\$[^$]+\$|\\\(|\\\[|data-latex|katex/i.test(s)) return true; // LaTeX
@@ -76,18 +104,22 @@ export const toQuestion = (d: SurveyQuestionDoc): SurveyQuestion | null => {
     // Raw body kept alongside the flattened text so the screens can render code / LaTeX /
     // tables / images exactly as authored (same renderer as Live Interactive Teaching).
     promptHtml: d.name ?? '',
-    image: d.question_image || undefined,
+    image: d.question_img || d.question_image || undefined,
     options: (d.options ?? [])
-      .filter((o): o is { id: number; name?: string; option_image?: string } => o.id != null)
+      .filter(
+        (o): o is { id: number; name?: string; option_img?: string; option_image?: string } =>
+          o.id != null,
+      )
       .map((o) => ({
         id: o.id,
         label: plainText(o.name),
         html: o.name ?? '',
-        image: o.option_image || undefined,
+        image: o.option_img || o.option_image || undefined,
       })),
     labelMin: d.config?.labelMin || undefined,
     labelMax: d.config?.labelMax || undefined,
     placeholder: d.config?.placeholder || undefined,
+    maxWords: d.config?.maxWords || undefined,
     timelimit: d.timelimit ?? 0,
     publishedAt: tsToMillis(d.ques_published_time),
     isPaused: d.is_paused === true,

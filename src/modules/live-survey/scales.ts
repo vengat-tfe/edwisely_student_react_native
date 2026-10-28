@@ -8,10 +8,14 @@ export const SV_LIKERT = [
   'Strongly agree',
 ] as const;
 
+// The five faces match the faculty app and the web exactly. They drifted here at the
+// ends — 😣 for Rough and 😄 for Great — so the same question showed one face to the
+// student and another to the host. Only the POSITION is stored, so changing a glyph
+// does not touch any recorded answer.
 export const SV_EMOJI = [
-  { e: '😣', l: 'Rough' },
+  { e: '😞', l: 'Rough' },
   { e: '😕', l: 'Meh' },
   { e: '😐', l: 'OK' },
   { e: '🙂', l: 'Good' },
-  { e: '😄', l: 'Great' },
+  { e: '🤩', l: 'Great' },
 ] as const;

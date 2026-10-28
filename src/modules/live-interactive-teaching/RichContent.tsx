@@ -412,6 +412,9 @@ export interface RichTextProps {
   /** Tap an inline `<img>` → open the full-screen preview (#16). Forwarded to @core RichHtml (native
    *  path). Pass a STABLE ref (e.g. a setState fn) so `memo` isn't defeated on the per-second runner. */
   onImagePress?: (uri: string) => void;
+  /** Cap an inline picture's rendered height (px) so a tall one can't push the rest of the screen
+   *  out of view. Opt-in per caller — omitted, images size themselves as before. */
+  maxImageHeight?: number;
 }
 
 // Hybrid renderer. Math (LaTeX) OR code (`<pre>`/`<code>`) takes the WebView path (KaTeX / faithful
@@ -426,6 +429,7 @@ export const RichText = memo(function RichText({
   fontSize = 14.5,
   pointerless = true,
   onImagePress,
+  maxImageHeight,
 }: RichTextProps): JSX.Element {
   if (!hasMath(value) && !hasCode(value)) {
     // With image-tap enabled the wrapper must let the image's Pressable receive touches — 'box-none'
@@ -442,6 +446,7 @@ export const RichText = memo(function RichText({
           textStyle={{ color, fontSize }}
           compact
           onImagePress={onImagePress}
+          maxImageHeight={maxImageHeight}
         />
       </View>
     );

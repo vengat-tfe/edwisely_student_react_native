@@ -16,6 +16,16 @@ import { SV_EMOJI, SV_LIKERT } from './scales';
 import type { SurveyAnswer, SurveyQuestion, SurveyTally, SurveyWord } from './types';
 import { FONTS, ORANGE, ST, T, TEAL, type Tone, inkOn } from './theme';
 
+/**
+ * How tall a picture inside a question or an option is allowed to get.
+ *
+ * A portrait screenshot pasted into a question renders at the full column width, which on a phone
+ * is taller than the screen — the options end up below the fold and the question looks empty. The
+ * picture is scaled down to this instead; tapping it still opens the full-size viewer. Matches the
+ * cap the faculty app uses, so both sides show a question at the same size.
+ */
+export const IMAGE_MAX_HEIGHT = 180;
+
 // ── PageHeader (serif title + optional right-hand action, e.g. the "Anonymous" chip) ──
 export function PageHeader({
   title,
@@ -265,11 +275,15 @@ export function SurveyResult({
   mine,
   tone,
   tally,
+  onImagePress,
 }: {
   q: SurveyQuestion;
   mine: SurveyAnswer;
   tone: Tone;
   tally: SurveyTally;
+  /** Tap an option's picture to open it full-screen. Omitted, pictures stay inert, which is
+   *  what the live runner wants while a question is still open. */
+  onImagePress?: (uri: string) => void;
 }): JSX.Element | null {
   const dist = tally.dist;
   // Distinct respondents (not answer rows), so a multi-select doesn't inflate the base.
@@ -293,7 +307,12 @@ export function SurveyResult({
           <View style={styles.resLabelWrap}>
             {html && needsRichRender(html) ? (
               <View style={styles.resLabelRich}>
-                <RichText value={html} fontSize={12.5} />
+                <RichText
+                  value={html}
+                  fontSize={12.5}
+                  onImagePress={onImagePress}
+                  maxImageHeight={IMAGE_MAX_HEIGHT}
+                />
               </View>
             ) : (
               <Text style={[styles.resLabel, hot ? styles.resLabelHot : null]}>{label}</Text>
@@ -409,8 +428,13 @@ export function SurveyResult({
     const words: SurveyWord[] = tally.words.map((w) => ({ ...w }));
     if (typeof mine === 'string' && mine.trim()) {
       const ex = words.find((w) => w.t.toLowerCase() === mine.trim().toLowerCase());
-      if (ex) ex.n += 1;
-      else words.push({ t: mine.trim(), n: 1, you: true });
+      // Merging into an existing word counted it but never flagged it as this student's,
+      // so the moment somebody else said the same word — the normal case in a cloud —
+      // their own answer lost every trace of being theirs.
+      if (ex) {
+        ex.n += 1;
+        ex.you = true;
+      } else words.push({ t: mine.trim(), n: 1, you: true });
     }
     const max = Math.max(...words.map((w) => w.n), 1);
     return (
@@ -423,6 +447,9 @@ export function SurveyResult({
               fontSize: 15 + (w.n / max) * 24,
               lineHeight: Math.round((15 + (w.n / max) * 24) * 1.1),
               color: w.you ? tone.solid : i % 2 ? TEAL.ink : ORANGE.ink,
+              // Colour alone is not a marker in a cloud that is already multicoloured —
+              // the underline is what actually says "this one is yours".
+              ...(w.you ? { textDecorationLine: 'underline' as const } : null),
             }}
           >
             {w.t}

@@ -21,11 +21,19 @@ import { selectAuthProfile } from '@modules/auth';
 import { ImageViewer, InlineImage, QrScanner, RichText } from '@modules/live-interactive-teaching';
 import { useAppSelector } from '@store/hooks';
 
-import { hasAnswer, needsRichRender } from '../answers';
+import {
+  DEFAULT_MAX_WORDS,
+  firstImageSrc,
+  hasAnswer,
+  needsRichRender,
+  TEXT_MAX,
+  WORD_MAX,
+} from '../answers';
 import {
   Blink,
   Chip,
   GradientBadge,
+  IMAGE_MAX_HEIGHT,
   PageHeader,
   PhaseGradient,
   PrimaryButton,
@@ -74,6 +82,10 @@ const parseCode = (raw: string): string => {
 // plain text stays a native <Text> in the survey's own style; HTML / tables / images render
 // natively, code + LaTeX via its stable-source WebView. memo'd so the 4×/s timer re-render never
 // re-parses (or reloads) a body. `onImage` must be a stable ref (a setState fn). ──
+/** The expand badge is deliberately small so it does not cover the picture; the hit area is
+ *  padded out to a comfortable tap target instead. */
+const EXPAND_HIT_SLOP = 8;
+
 const QuestionBody = memo(function QuestionBody({
   html,
   plain,
@@ -88,7 +100,12 @@ const QuestionBody = memo(function QuestionBody({
   return (
     <View style={s.promptWrap}>
       {needsRichRender(html) ? (
-        <RichText value={html} fontSize={17} onImagePress={onImage} />
+        <RichText
+          value={html}
+          fontSize={17}
+          onImagePress={onImage}
+          maxImageHeight={IMAGE_MAX_HEIGHT}
+        />
       ) : (
         <Text style={s.prompt}>{plain}</Text>
       )}
@@ -110,16 +127,31 @@ const OptionBody = memo(function OptionBody({
   on: boolean;
   onImage: (uri: string) => void;
 }): JSX.Element {
+  // A picture authored INTO the option body cannot be tapped (see below), so it needs its own
+  // affordance. `image` is the separately-attached option picture and already has one.
+  const htmlImage = needsRichRender(html) ? firstImageSrc(html) : null;
   return (
     <View style={s.optBody}>
       {needsRichRender(html) ? (
         // pointerless (default): the WebView/HTML ignores touches so the option row still selects.
-        <RichText value={html} fontSize={14.5} />
+        // That is deliberate — choosing the option has to stay the primary action, and a picture
+        // covers most of the row. The badge below is the way in to the full-size view instead.
+        <RichText value={html} fontSize={14.5} maxImageHeight={IMAGE_MAX_HEIGHT} />
       ) : (
         <Text style={[s.optText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}>
           {plain}
         </Text>
       )}
+      {htmlImage ? (
+        <Touchable
+          style={s.optExpand}
+          hitSlop={EXPAND_HIT_SLOP}
+          accessibilityLabel="View the picture full screen"
+          onPress={() => onImage(htmlImage)}
+        >
+          <Icon.expand size={14} color={T.ink} strokeWidth={1.8} />
+        </Touchable>
+      ) : null}
       {image ? <InlineImage uri={image} height={140} onPress={() => onImage(image)} /> : null}
     </View>
   );
@@ -348,18 +380,30 @@ function QuestionInput({
 
   if (q.kind === 'word-cloud') {
     const val = typeof draft === 'string' ? draft : '';
+    // However many words the author asked for — the faculty field accepts that many, so this one
+    // has to as well. Extra words past the limit are dropped rather than blocking the keystroke,
+    // which is what happens when you paste a sentence into the faculty field too.
+    const maxWords = q.maxWords ?? DEFAULT_MAX_WORDS;
+    const trimToWords = (t: string): string => {
+      const parts = t.split(/\s+/);
+      return parts.length <= maxWords ? t : parts.slice(0, maxWords).join(' ');
+    };
     return (
       <View style={s.wordWrap}>
         {/* No autoFocus — the keyboard opens only when the student taps the field (ISS_005). */}
         <TextInput
           value={val}
-          onChangeText={(t) => setDraft(t.replace(/\s.*/, ''))}
-          maxLength={20}
-          placeholder="One word…"
+          onChangeText={(t) => setDraft(trimToWords(t))}
+          maxLength={WORD_MAX * maxWords}
+          placeholder={maxWords === 1 ? 'One word…' : `Up to ${maxWords} words…`}
           placeholderTextColor={T.mutedSoft}
           style={[s.wordInput, { borderColor: val ? tone.solid : T.line }]}
         />
-        <Text style={s.wordHint}>Just one word — it joins the class word cloud.</Text>
+        <Text style={s.wordHint}>
+          {maxWords === 1
+            ? 'Just one word — it joins the class word cloud.'
+            : `Up to ${maxWords} words — they join the class word cloud.`}
+        </Text>
       </View>
     );
   }
@@ -372,16 +416,25 @@ function QuestionInput({
           value={val}
           onChangeText={setDraft}
           multiline
+          // The same ceiling the faculty field uses, and the one the answer is stored under.
+          maxLength={TEXT_MAX}
           placeholder={q.placeholder ?? 'Your answer…'}
           placeholderTextColor={T.mutedSoft}
           style={[s.textArea, { borderColor: val ? tone.solid : T.line }]}
         />
-        {anonymous ? (
-          <View style={s.anonRow}>
-            <Icon.shield size={12} color={T.mutedSoft} />
-            <Text style={s.anonText}>Submitted anonymously.</Text>
-          </View>
-        ) : null}
+        <View style={s.textFoot}>
+          {anonymous ? (
+            <View style={s.anonRow}>
+              <Icon.shield size={12} color={T.mutedSoft} />
+              <Text style={s.anonText}>Submitted anonymously.</Text>
+            </View>
+          ) : (
+            <View />
+          )}
+          <Text style={s.textCount}>
+            {val.length}/{TEXT_MAX}
+          </Text>
+        </View>
       </View>
     );
   }
@@ -665,6 +718,10 @@ export function LiveSurveyScreen(): JSX.Element {
             {session.name} · started by {faculty}. It&apos;ll begin as soon as {faculty} starts the
             survey.
           </Text>
+          {/* Why the survey is being run. The faculty writes it when creating the survey
+              and it reached nobody — the lobby is the one moment a respondent has time
+              to read it. */}
+          {live.description ? <Text style={s.lobbyDescription}>{live.description}</Text> : null}
           <View style={s.chipRow}>
             {total > 0 ? (
               <Chip
@@ -717,7 +774,10 @@ export function LiveSurveyScreen(): JSX.Element {
   // Nobody — not this student, not the class — has answered yet → a plain line, not an empty
   // results box (ISS_006).
   const noResponses = live.tally != null && live.tally.respondents === 0 && !hasAnswer(live.mine);
-  const showResults = live.reveal === 'on-submit';
+  // Anonymous hides the live class panel too — same rule as the Live Interactive Teaching poll.
+  // A running percentage is an aggregate, but the panel also lists other people's free text, and
+  // in a small room that is attributable. The faculty still sees everything.
+  const showResults = live.reveal === 'on-submit' && !live.anonymous;
   const canSubmit = hasAnswer(live.draft) && !live.locked && live.clock === 'open';
   const pauseLeft = live.pauseLeft != null && live.pauseLeft > 0 ? live.pauseLeft : null;
   // Before the question: the get-ready lead-in. `!q` = a question kind the app can't render —
@@ -924,7 +984,13 @@ export function LiveSurveyScreen(): JSX.Element {
                   {noResponses ? (
                     <Text style={s.noResponses}>No one has answered this question yet.</Text>
                   ) : (
-                    <SurveyResult q={q} mine={live.mine} tone={tone} tally={live.tally} />
+                    <SurveyResult
+                      q={q}
+                      mine={live.mine}
+                      tone={tone}
+                      tally={live.tally}
+                      onImagePress={setViewer}
+                    />
                   )}
                 </View>
               ) : (
@@ -1147,6 +1213,19 @@ const s = StyleSheet.create({
   optText: { fontSize: 14.5, color: T.ink, flexShrink: 1 },
   // Takes the rest of the row so a rich body (code / table / LaTeX) gets a real width.
   optBody: { flex: 1, minWidth: 0, gap: 8 },
+  optExpand: {
+    position: 'absolute',
+    top: 2,
+    right: 2,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+  },
   radioOuter: {
     width: 21,
     height: 21,
@@ -1279,9 +1358,19 @@ const s = StyleSheet.create({
     backgroundColor: T.surface,
     lineHeight: 22,
     minHeight: 108,
+    // Grows to about six lines, then scrolls inside itself. Unbounded, a long answer
+    // pushed the Submit button and the rest of the page off the screen as it was typed.
+    maxHeight: 160,
     textAlignVertical: 'top',
   },
-  anonRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 8 },
+  anonRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  textFoot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 8,
+  },
+  textCount: { fontFamily: FONTS.sans, fontSize: 11.5, color: T.mutedSoft },
   anonText: { fontFamily: FONTS.sans, fontSize: 11.5, color: T.mutedSoft },
 
   // Submit + locked
@@ -1359,15 +1448,36 @@ const s = StyleSheet.create({
     marginTop: 5,
     maxWidth: 420,
   },
+  lobbyDescription: {
+    fontFamily: FONTS.sans,
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: T.muted,
+    textAlign: 'center',
+    marginTop: 10,
+    paddingHorizontal: 8,
+  },
   nextRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    // Top, not centre: this line wraps to two rows on a narrow phone, and centring put
+    // the dot halfway down the block instead of beside the first line.
+    alignItems: 'flex-start',
     justifyContent: 'center',
     gap: 8,
     marginTop: 18,
+    paddingHorizontal: 20,
   },
-  nextDot: { width: 7, height: 7, borderRadius: 4 },
-  nextText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.mutedSoft, textAlign: 'center' },
+  // Nudged down so it sits on the first line's centre rather than its cap.
+  nextDot: { width: 7, height: 7, borderRadius: 4, marginTop: 5 },
+  nextText: {
+    fontFamily: FONTS.sans,
+    fontSize: 12.5,
+    lineHeight: 17,
+    // Was mutedSoft, which on the pale card was too faint to read the countdown in.
+    color: T.muted,
+    textAlign: 'center',
+    flexShrink: 1,
+  },
 
   // Transition
   transBadgeWrap: {

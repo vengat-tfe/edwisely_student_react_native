@@ -103,15 +103,28 @@ export const prefetchHtmlImageRatios = (html: string | null | undefined): void =
   }
 };
 
-const HtmlImage = ({ uri, maxWidth }: { uri: string; maxWidth: number }): JSX.Element => {
+const HtmlImage = ({
+  uri,
+  maxWidth,
+  maxHeight,
+}: {
+  uri: string;
+  maxWidth: number;
+  maxHeight?: number;
+}): JSX.Element => {
   // Lazy initialiser — a cached ratio is applied during the FIRST render, not after an effect.
   const [ratio, setRatio] = useState<number | null>(() => imgRatioCache.get(uri) ?? null);
-  const width = maxWidth;
-  const height = ratio ? Math.round(width / ratio) : Math.round(width * 0.6);
-  return (
+  const fullHeight = ratio ? Math.round(maxWidth / ratio) : Math.round(maxWidth * 0.6);
+  // A portrait picture rendered at the full column width can be taller than the screen, which
+  // pushes everything under it out of view. It is CLIPPED to the cap rather than scaled to fit:
+  // scaling a tall screenshot down to a 180px box leaves a sliver a few dozen points wide that
+  // nobody can read. Clipping keeps the picture at full width and shows its top, the way a
+  // document preview does, and tap-to-preview (onImagePress) opens the whole thing.
+  const capped = maxHeight != null && fullHeight > maxHeight;
+  const img = (
     <Image
       source={{ uri }}
-      style={{ width, height, maxWidth: '100%' }}
+      style={{ width: maxWidth, height: fullHeight, maxWidth: '100%' }}
       resizeMode="contain"
       // ⚠️ PLATFORM: Android-only (iOS already decodes to the target size; prop ignored there).
       // Without it Android decodes a network image at FULL resolution — a phone-camera question
@@ -128,6 +141,10 @@ const HtmlImage = ({ uri, maxWidth }: { uri: string; maxWidth: number }): JSX.El
       }}
     />
   );
+  if (!capped) return img;
+  // `justifyContent: flex-start` so the visible slice is the TOP of the picture — a question
+  // screenshot puts its subject there, and a centred crop would cut the beginning away.
+  return <View style={{ width: maxWidth, height: maxHeight, overflow: 'hidden' }}>{img}</View>;
 };
 
 // react-native-render-html@6 still uses defaultProps internally, which RN warns about.
@@ -171,6 +188,9 @@ export interface RichHtmlProps {
   /** When set, inline `<img>` become tappable and call this with the (URL-fixed) image src, so the
    *  host can open a full-screen preview. Opt-in — omit it and images render exactly as before. */
   onImagePress?: (uri: string) => void;
+  /** Cap an inline `<img>`'s rendered height (px), scaling it down rather than cropping. Omit it
+   *  and a picture keeps taking whatever height its aspect ratio asks for. */
+  maxImageHeight?: number;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -183,6 +203,7 @@ export const RichHtml = ({
   compact,
   contentWidth,
   onImagePress,
+  maxImageHeight,
   style,
 }: RichHtmlProps): JSX.Element => {
   const { width } = useWindowDimensions();
@@ -317,7 +338,7 @@ export const RichHtml = ({
       img: ({ tnode }) => {
         const src = tnode.attributes?.src;
         if (!src) return null;
-        const img = <HtmlImage uri={src} maxWidth={effWidth} />;
+        const img = <HtmlImage uri={src} maxWidth={effWidth} maxHeight={maxImageHeight} />;
         // Opt-in tap-to-preview: when a host passes onImagePress, the image itself is the hit target.
         // Without it the image renders exactly as before (non-interactive), so existing callers are
         // unaffected. `src` here is already URL-fixed (rewriteHtmlImageUrls ran on safeHtml).
@@ -339,7 +360,7 @@ export const RichHtml = ({
         </View>
       ),
     }),
-    [effWidth, onImagePress],
+    [effWidth, onImagePress, maxImageHeight],
   );
 
   const rendered = (

@@ -48,6 +48,9 @@ export interface SurveyQuestion {
   labelMax?: string;
   /** short-text input placeholder */
   placeholder?: string;
+  /** word cloud: how many words the author asked for. Absent on questions written before the
+   *  editor started recording it — those are read as the default the editor always displayed. */
+  maxWords?: number;
   /** seconds allowed (0 = none set on the question; the session default applies) */
   timelimit: number;
   /** clock anchor in ms — null = not opened yet */
