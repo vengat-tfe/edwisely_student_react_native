@@ -61,6 +61,11 @@ export interface FlavorConfig {
   /** Freshchat "Chat with us" widget id — brand-level; the loader script src is
    *  ENVIRONMENT config (see @core/config/environments). Omit → chat popup hidden. */
   freshchat?: { widgetId: string };
+  /** Per-brand Datadog RUM toggle. Omit → Datadog is OFF for this brand (the @core/datadog
+   *  seam no-ops, nothing is sent). Credentials / site / first-party hosts stay
+   *  environment-level (@core/config/environments DATADOG — one shared RUM app, split in the
+   *  dashboard by the `brand` attribute); this flag only gates whether the SDK initializes. */
+  datadog?: { enabled: boolean };
 }
 
 /** Helper for brands to author a config with full type-checking + inference. */

@@ -70,14 +70,16 @@ export const DEFAULT_APP_ENV: AppEnv = 'staging';
 export const DATADOG = {
   // applicationId: '07977082-df9f-411e-90bb-26c42caa1c19',
   // clientToken: 'pub2512bcbe5d0547fd111f4892f8f9d589',
-  clientToken: 'pub01fe742807495ee09d0cfde85a6c74c8', //Edwisely Student Mobile V2
+  // clientToken: 'pub01fe742807495ee09d0cfde85a6c74c8', //Edwisely Student Mobile V2 - This is removed
+  clientToken: 'pub6b69204fd67a16a3241939aa4936d88c', //Edwisely Student Mobile V2 - New one(given on 27/10/2026)
   applicationId: 'f9889d27-f46a-4115-93b5-7b1feb2cd875', //Edwisely Student Mobile V2
   site: 'US5',
   service: 'edwisely-student-mobile',
   firstPartyHosts: ['edwisely.com', 'execute-api.ap-south-1.amazonaws.com'],
   longTaskThresholdMs: 250,
-  // Session Replay baseline sample rate (%), mirroring web's `sessionReplaySampleRate: 5`. Recording
-  // is driven from JS (see datadog.ddog.ts): this % of launches record from start, plus every
-  // errored session records via the record-on-error hook.
-  sessionReplaySampleRate: 5,
+  // Session Replay baseline sample rate (%), mirroring web production's `sessionReplaySampleRate: 1`.
+  // Recording is driven from JS (see datadog.ddog.ts): this % of launches record from start, plus
+  // sessions that hit an uncaught JS / app error record via the record-on-error hook (NETWORK/API
+  // errors are intentionally NOT recorded — see the errorEventMapper note there).
+  sessionReplaySampleRate: 1,
 } as const;
