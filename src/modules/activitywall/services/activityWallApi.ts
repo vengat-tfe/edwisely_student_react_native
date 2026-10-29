@@ -138,7 +138,9 @@ const map = (a: RawActivity): FacultyItem => {
       ? activityLabel
       : (a.student_phase_label ?? activityLabel);
   return {
-    id: String(a.activity_id),
+    // activity_id is only unique WITHIN a feature (objective 2622 and subjective 2622 can both be
+    // on the wall), so the list key is feature + activity.
+    id: `${a.feature_id}-${a.activity_id}`,
     activityId: a.activity_id,
     featureId: a.feature_id,
     code: a.code != null ? String(a.code) : null,

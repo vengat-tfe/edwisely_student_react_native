@@ -5,13 +5,13 @@
   "ios": {
     "bundleIdentifier": "com.edwisely.rmk.collegestudent",
     "buildNumber": "1",
-    "version": "2.4",
+    "version": "2.5",
     "appStoreId": "6748395820"
   },
   "android": {
     "package": "rmk.collegestudent.edwisely.com",
-    "versionCode": 54,
-    "version": "2.4"
+    "versionCode": 55,
+    "version": "2.5"
   },
   "assets": {
     "icon": "./assets/icon.png",

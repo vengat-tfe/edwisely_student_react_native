@@ -54,9 +54,10 @@ const getSr = (): DdSr | null => {
 
 // Start Session Replay recording for the CURRENT session (fire-and-forget, never throws). Session
 // Replay is enabled with replaySampleRate:100 + startRecordingImmediately:false, so recording is
-// driven entirely from here: a 5% baseline roll at init + on every RUM error (errorEventMapper) —
-// mirroring web's `sessionReplaySampleRate:5` + `beforeSend` record-on-error. Idempotent natively
-// (calling it while already recording is a no-op).
+// driven entirely from here: a 1% baseline roll at init + on uncaught JS / app errors
+// (errorEventMapper, SOURCE only — NOT API/network errors) — mirroring web production's
+// `sessionReplaySampleRate:1` + `beforeSend` record-on-error. Idempotent natively (calling it while
+// already recording is a no-op).
 const srStartRecording = (): void => {
   try {
     void getSr()?.SessionReplay.startRecording();
@@ -76,6 +77,7 @@ const SEND_IN_DEV = true; // ⬅️ set to false after confirming the integratio
 const datadogDdog: DatadogSeam = {
   init: () => {
     if (initStarted) return;
+    if (!env.flavor.datadog?.enabled) return; // brand opted out → seam stays a no-op (no RUM sent)
     if (__DEV__ && !SEND_IN_DEV) return; // debug build + dev-send disabled → seam stays a no-op
     const dd = getSdk();
     if (!dd) return; // native module not in this binary → seam stays a no-op
@@ -113,11 +115,15 @@ const datadogDdog: DatadogSeam = {
           resourceTraceSampleRate: 100, // full RUM↔APM correlation (SDK default is 20%)
           nativeCrashReportEnabled: true, // native crashes → RUM errors (coexists with Crashlytics)
           trackFrustrations: true,
-          // Record-on-error for Session Replay — the mobile analog of web's `beforeSend` hook:
-          // every RUM error event starts SR recording for the current session (idempotent). Returns
-          // the event unchanged (pure side-effect, never drops events).
+          // Record-on-error for Session Replay — the mobile analog of web's `beforeSend` hook. We
+          // start SR recording ONLY for uncaught JS / app errors (`ErrorSource.SOURCE` — which also
+          // covers our own `logger.error` → `rum.addError` path, reported as SOURCE). Network/API
+          // errors (`NETWORK`), console noise (`CONSOLE`) and WebView errors are intentionally
+          // SKIPPED: 4xx/5xx and aborted/offline calls are very common and recording on all of them
+          // would capture most sessions (replays are billed per recorded session). Pure side-effect,
+          // idempotent; returns the event unchanged (never drops events).
           errorEventMapper: (event) => {
-            srStartRecording();
+            if (event.source === dd.ErrorSource.SOURCE) srStartRecording();
             return event;
           },
         });
@@ -135,11 +141,12 @@ const datadogDdog: DatadogSeam = {
           app_version: version,
         });
 
-        // Session Replay — mirrors web's `sessionReplaySampleRate: 5` + record-on-error. We enable
-        // with replaySampleRate:100 + startRecordingImmediately:false so RECORDING is driven from JS
-        // (a plain replaySampleRate:5 would let the SDK drop replay for 95% of sessions, so an
-        // errored non-sampled session could never be forced to record). Actual recording = a 5%
-        // baseline roll here + startRecording() on every RUM error (errorEventMapper above). Privacy:
+        // Session Replay — mirrors web production's `sessionReplaySampleRate: 1` + record-on-error.
+        // We enable with replaySampleRate:100 + startRecordingImmediately:false so RECORDING is
+        // driven from JS (a plain replaySampleRate:1 would let the SDK drop replay for 99% of
+        // sessions, so an errored non-sampled session could never be forced to record). Actual
+        // recording = a 1% baseline roll here + startRecording() on uncaught JS / app errors
+        // (errorEventMapper above; NETWORK/API errors are not recorded). Privacy:
         // masking is tuned for readable replays — only SENSITIVE inputs (passwords etc.) are masked;
         // static UI text, images, and tap indicators are visible for debugging; tighten back toward
         // MASK_ALL if a screen leaks real PII.
@@ -152,14 +159,30 @@ const datadogDdog: DatadogSeam = {
             imagePrivacyLevel: sr.ImagePrivacyLevel.MASK_NONE,
             touchPrivacyLevel: sr.TouchPrivacyLevel.SHOW,
           });
-          // 5% baseline: record this session from the start with `sessionReplaySampleRate`% odds.
+          // 1% baseline: record this session from the start with `sessionReplaySampleRate`% odds.
           // (Per app launch rather than per RUM session — the SDK exposes no session-start hook;
-          // record-on-error covers everything outside this baseline.)
+          // record-on-error — JS/app errors only — covers errored sessions outside this baseline.)
           if (Math.random() * 100 < DATADOG.sessionReplaySampleRate) {
             await sr.SessionReplay.startRecording();
           }
         }
         initialized = true;
+
+        // ⚠️ TEMPORARY smoke test — proves the Datadog LOGS pipeline end-to-end. A clean session
+        // emits no warn/error (logger only forwards those), so no Logs batch forms on its own and
+        // the Logs dashboard looks empty. This fires one info log right after a successful init.
+        // VERIFY: logcat shows `(Logs Request) sent successfully`, and Datadog → Logs with
+        // `service:edwisely-student-mobile` shows it. REMOVE once logs delivery is confirmed.
+        try {
+          dd.DdLogs.info('datadog logs smoke test', {
+            smoke_test: true,
+            platform: Platform.OS,
+            brand: env.appBrand,
+            app_version: version,
+          });
+        } catch {
+          /* swallow */
+        }
       } catch {
         initStarted = false; // let a later init() retry
       }

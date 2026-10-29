@@ -60,6 +60,9 @@ export const flavorConfig = defineFlavor({
   // Freshchat "Chat with us" widget id — pairs with the environment-level loader
   // src in @core/config/environments.
   freshchat: { widgetId: '43c81822-58f7-47cc-b08b-bb22a2f97e4c' },
+  // Datadog RUM is enabled for Sastra. Other brands which dont need DataDog can omit this block → if no block of this code the - Datadog OFF.
+  // Shared RUM app (credentials in @core/config/environments); filter by `@brand:edwisely`.
+  datadog: { enabled: true },
 });
 
 export default flavorConfig;

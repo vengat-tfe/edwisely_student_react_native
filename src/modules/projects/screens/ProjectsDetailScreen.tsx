@@ -9,7 +9,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { normalizeError } from '@core/api';
 import { hideLoader, showLoader, showToast } from '@core/utils';
 
-import { mentorMode, mentorOf, prFmtDate } from '../data/projects';
+import { hasPendingNomination, mentorMode, mentorOf, prFmtDate } from '../data/projects';
 import {
   useFaculties,
   useMentorPool,
@@ -151,6 +151,18 @@ export const ProjectsDetailScreen = (): JSX.Element => {
         })
         .catch(() => undefined);
     } else {
+      // Same guard for the External form — a mentor with a request still awaiting approval
+      // can't be requested again (ISS_129; the College list already shows "Requested").
+      if (
+        hasPendingNomination(p, {
+          name: m.name,
+          email: m.email,
+          collegeAccountId: m.source === 'college' ? m.poolId : undefined,
+        })
+      ) {
+        showToast(`You've already requested ${m.name} — waiting for approval`);
+        return;
+      }
       void actions.nominateMentor
         .mutateAsync({
           mentorName: m.name,
@@ -165,6 +177,20 @@ export const ProjectsDetailScreen = (): JSX.Element => {
         .catch(() => undefined);
     }
   };
+
+  // Leave confirmation, worded for the situation (web parity, ISS_132): a creator leaving
+  // before anyone accepted withdraws the pending invitations; otherwise the teammates who
+  // remain are told.
+  const leaveBody = ((): string => {
+    const members = p?.myGroup?.members ?? [];
+    const others = members.filter((m) => !m.you && !m.pending).map((m) => m.name);
+    const pendingN = members.filter((m) => m.pending).length;
+    const tail = ' You can form or join another group until the team locks.';
+    if (others.length === 0 && pendingN > 0)
+      return `Your ${pendingN === 1 ? 'pending invitation' : `${pendingN} pending invitations`} will be withdrawn and ${pendingN === 1 ? 'that classmate' : 'those classmates'} notified.${tail}`;
+    if (others.length > 0) return `${others.join(', ')} will be notified that you've left.${tail}`;
+    return `You'll be removed from the team for this project.${tail}`;
+  })();
 
   if (detailQuery.isLoading && !p) return <Centered loading />;
   if (!p) return <Centered error={detailQuery.error} onRetry={() => void detailQuery.refetch()} />;
@@ -268,7 +294,7 @@ export const ProjectsDetailScreen = (): JSX.Element => {
       <ConfirmSheet
         visible={leaveOpen}
         title="Leave this group?"
-        body="You'll be removed from the team for this project. You can form or join another group while the window is open."
+        body={leaveBody}
         confirmLabel="Leave group"
         onClose={() => setLeaveOpen(false)}
         onConfirm={() => {

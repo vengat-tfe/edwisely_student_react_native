@@ -3,6 +3,7 @@
 // Defensive where a shape was only seen null/empty (grade, group.mentor,
 // invitations.received) — those degrade gracefully (guarded sections hide).
 import { mIni } from './projects';
+import { toSize } from '../pickers';
 import type {
   RawCheckpoint,
   RawFaculties,
@@ -277,16 +278,15 @@ const fileNameFromUrl = (url: string): string => {
 };
 
 /** Attachment size → display string. Backend sends a pre-formatted string
- *  ("210.65 KB"); older payloads sent raw bytes as a number. Both handled.
- *  Decimal units (1 MB = 1,000,000 B) to match the picker's formatting — see
- *  pickers.ts `toSize` (#024). */
+ *  ("210.65 KB"); older payloads sent raw bytes as a number. Both handled, in the
+ *  backend's binary format — see pickers.ts `toSize` (ISS_99). */
 const attachSize = (raw: string | number | null | undefined): string => {
   if (raw == null) return '';
   if (typeof raw === 'string') return raw.trim();
   if (raw <= 0) return '';
-  if (raw < 1000) return `${raw} B`;
-  if (raw < 1e6) return `${Math.round(raw / 1000)} KB`;
-  return `${(raw / 1e6).toFixed(1)} MB`;
+  // Numeric bytes (older payloads) → the backend's own string format, so every size in the
+  // module reads the same way (see pickers.ts toSize).
+  return toSize(raw);
 };
 
 /** Human file name from what the API returns. `file_name` comes back URL-encoded
@@ -351,7 +351,10 @@ const posNum = (v: unknown): number | undefined => {
 const adaptStep = (cp: RawCheckpoint): Step => ({
   id: String(cp.id),
   title: cp.title || `Step ${cp.order}`,
-  gate: cp.gated === 1,
+  // Accept 1 / "1" / true — a strict `=== 1` silently dropped the gate when the API sent it
+  // as a boolean or string, leaving a gated checkpoint to the generic "upcoming" rule.
+  gate: cp.gated === true || Number(cp.gated) === 1,
+  apiStatus: str(cp.status).trim().toUpperCase() || undefined,
   description: cp.description || '',
   dueISO: iso(cp.due_date),
   formats: normFormats(cp.submission_formats),
@@ -483,14 +486,28 @@ export const adaptDetails = (raw: RawProjectDetails, currentUserId: number): Pro
 };
 
 // ── mentor pool ──
+/** Slot numbers for a pool mentor. `capacity` can arrive as 0 / null when the limit isn't
+ *  stored per mentor; the old `capacity ?? (claimed + available_slots)` KEPT an explicit 0
+ *  (`??` only falls back on null/undefined), so a mentor with free slots read "0/0 · 0 left"
+ *  and was then filtered out — "No mentors are available in the pool" (ISS_133). Use the
+ *  real capacity when positive, else derive it from claimed + available_slots. If nothing
+ *  numeric is known but the backend says the mentor isn't full, keep it claimable. */
+const poolCapacity = (
+  m: RawMentorPoolItem,
+): { capacity: number; taken: number; openEnded: boolean } => {
+  const taken = Math.max(0, Number(m.claimed) || 0);
+  const free = Math.max(0, Number(m.available_slots) || 0);
+  const capacity = Number(m.capacity) > 0 ? Number(m.capacity) : taken + free;
+  return { capacity, taken, openEnded: capacity <= 0 && m.is_full === false };
+};
+
 export const adaptPoolItem = (m: RawMentorPoolItem): MentorPoolItem => ({
   id: String(m.mentor_id),
   name: str(m.mentor_name),
   role: m.mentor_type || 'Mentor',
   dept: humanAffiliation(m.affiliation),
   email: '',
-  capacity: m.capacity ?? (m.claimed ?? 0) + (m.available_slots ?? 0),
-  taken: m.claimed ?? 0,
+  ...poolCapacity(m),
 });
 
 // ── students (Form Group roster) ──
@@ -589,6 +606,7 @@ type NominationLike = {
    *  sends the org as context_note when nominating, so read it back the same way. */
   context_note?: string | null;
   affiliation?: string | null;
+  college_account_id?: number | null;
 };
 const nomOrg = (n: NominationLike): string =>
   parseContextNote(n.context_note).org || str(n.affiliation).trim();
@@ -629,5 +647,6 @@ export const adaptNominations = (noms: NominationLike[]): MentorNomination[] =>
       org: org || undefined,
       role: role || undefined,
       status: nomStatus(n.status),
+      collegeAccountId: n.college_account_id != null ? String(n.college_account_id) : undefined,
     };
   });

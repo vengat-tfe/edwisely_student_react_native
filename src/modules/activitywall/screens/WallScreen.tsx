@@ -158,7 +158,21 @@ export function WallScreen(): JSX.Element {
   // Activity Wall QA issue #1 of 2026-09-03; removed on request so the wall matches the API
   // response 1:1. Because nothing is re-sorted, later pages simply append — no reshuffling
   // as the list pages in.)
-  const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
+  // Page-number paging can return the same activity on two adjacent pages (the order shifts
+  // between page fetches, e.g. an upcoming test goes live) — dedupe by id so React never sees a
+  // duplicate key and the same card isn't shown twice. First occurrence wins (keeps API order).
+  const items = useMemo(() => {
+    const seen = new Set<string>();
+    const out: FacultyItem[] = [];
+    for (const p of query.data?.pages ?? []) {
+      for (const it of p.items) {
+        if (seen.has(it.id)) continue;
+        seen.add(it.id);
+        out.push(it);
+      }
+    }
+    return out;
+  }, [query.data]);
 
   // #4 — auto-refresh when an upcoming activity reaches its start time. The card's status and CTA
   // come straight from the backend `activity_phase`; a student sitting on the wall when a test's

@@ -5,13 +5,13 @@
   "ios": {
     "bundleIdentifier": "com.edwisely.alliance.collegestudent",
     "buildNumber": "1",
-    "version": "2.5",
+    "version": "2.6",
     "appStoreId": "6749271936"
   },
   "android": {
     "package": "stmary.collegestudent.edwisely.com",
-    "versionCode": 32,
-    "version": "2.6"
+    "versionCode": 33,
+    "version": "2.7"
   },
   "assets": {
     "icon": "./assets/icon.png",

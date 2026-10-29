@@ -30,6 +30,7 @@ import {
   type RichTextEditorTokens,
 } from '@core/components';
 
+import { pickEditorImage } from './pickers';
 import { RichTextView } from './RichTextView';
 import { ORANGE, PRIMARY, T } from './theme';
 
@@ -53,9 +54,10 @@ const RTE_TOKENS: RichTextEditorTokens = {
   fontSizePx: 14,
 };
 
-// Trim the shared editor's toolset to what a written response needs: no inline image (the
-// response carries no image payload), no video embed, no raw-HTML source view.
-const RTE_HIDDEN_TOOLS = ['image', 'sheet:video', 'codeView'];
+// Trim the shared editor's toolset to what a written response needs: no video embed, no
+// raw-HTML source view. The Image tool IS kept (ISS_26 — web's editor has it): it asks RN for
+// a camera/gallery pick (pickEditorImage) and the image is inlined into the response HTML.
+const RTE_HIDDEN_TOOLS = ['sheet:video', 'codeView'];
 
 // Editor chrome dimensions, mirrored 1:1 from the @core editor page CSS (editorHtml.ts) so the
 // placeholder is indistinguishable from the resting editor:
@@ -137,6 +139,7 @@ export const RichTextEditor = forwardRef<
         hiddenTools={RTE_HIDDEN_TOOLS}
         height={minHeight}
         onReady={onReady}
+        onRequestImage={pickEditorImage}
       />
       {revealed ? null : (
         // Opaque cover over the booting editor. pointerEvents:'none' so an early tap passes

@@ -115,12 +115,13 @@ export interface RawCheckpoint {
   description: string;
   order: number;
   due_date: string;
-  gated: number; // 0 | 1
+  /** 0 | 1 — has also been seen as a boolean / string, so parse defensively. */
+  gated: number | boolean | string;
   max_marks: number;
   /** Faculty-configured attachment limits for THIS checkpoint (get_project_details). */
   max_files?: number | null;
   max_size_mb?: number | null;
-  status: string; // OPEN | (LOCKED/SUBMITTED/GRADED TBD)
+  status: string; // OPEN | UPCOMING | GRADED (API contract)
   /** Usually a string array; some rows come back as a Postgres array literal ("{pdf,docx}",
    *  "{}") or null — normalized in adapters.ts. */
   submission_formats: string[] | string | null;
