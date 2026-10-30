@@ -84,19 +84,75 @@ const pickImage = async (): Promise<PickedFile | null> => {
   };
 };
 
-const pickDocument = async (): Promise<PickedFile | null> => {
+// MIME types for the upload-rule formats (PDF / PNG / JPG / JPEG / DOCX / DOC), so the Files
+// picker offers ONLY what the current mode accepts.
+const MIME_BY_FORMAT: Record<string, string> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  doc: 'application/msword',
+};
+
+const pickDocument = async (formats: string[]): Promise<PickedFile | null> => {
+  const mimes = [
+    ...new Set(formats.map((f) => MIME_BY_FORMAT[f.toLowerCase()]).filter(Boolean)),
+  ] as string[];
   const res = await DocumentPicker.getDocumentAsync({
-    type: [
-      'application/pdf',
-      'image/*',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    ],
+    // Only the mode's allowed formats are selectable — e.g. a PDF-only combined upload dims every
+    // non-PDF file in the picker. Unknown/empty rules fall back to any file.
+    // ⚠️ PLATFORM: iOS enforces this strictly (other files greyed out). Android's system picker
+    // also disables non-matching files, but a third-party file manager may ignore the filter — the
+    // screen's uploadError check still rejects those with the "Only … allowed" toast.
+    type: mimes.length > 0 ? mimes : '*/*',
     copyToCacheDirectory: true,
     multiple: false,
   });
   const a = res.assets?.[0];
   if (res.canceled || !a) return null;
-  return { name: a.name, uri: a.uri, size: formatSize(a.size), sizeBytes: a.size };
+  const name = await withExtension(a.name, a.mimeType, a.uri);
+  return { name, uri: a.uri, size: formatSize(a.size), sizeBytes: a.size };
+};
+
+// Extensions the subjective upload rules can allow, keyed by MIME type.
+const EXT_BY_MIME: Record<string, string> = {
+  'application/pdf': 'pdf',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+};
+const KNOWN_EXTS = ['pdf', 'png', 'jpg', 'jpeg', 'docx'];
+
+/** Sniff the file's leading bytes for the formats we accept (PDF / PNG / JPEG). */
+const sniffExt = async (uri: string): Promise<string | undefined> => {
+  try {
+    const b64 = await FileSystem.readAsStringAsync(uri, {
+      encoding: FileSystem.EncodingType.Base64,
+      position: 0,
+      length: 8,
+    });
+    if (b64.startsWith('JVBERi')) return 'pdf'; // "%PDF-"
+    if (b64.startsWith('iVBORw0KGgo')) return 'png';
+    if (b64.startsWith('/9j/')) return 'jpg';
+  } catch (e) {
+    logger.info(`[subjective] couldn't sniff picked file type: ${String(e)}`);
+  }
+  return undefined;
+};
+
+/**
+ * Make sure a picked document's name ends in its real extension. Files saved from some iOS apps
+ * (WhatsApp, Mail, some downloads) are stored WITHOUT one, so the extension check rejected a real
+ * PDF with "Only PDF files are allowed" (QA). Resolve it from the picker's MIME type, else from
+ * the file's leading bytes; a name that already has a known extension is kept as-is.
+ */
+const withExtension = async (name: string, mimeType: string | undefined, uri: string) => {
+  const ext = name.includes('.') ? (name.split('.').pop() ?? '').toLowerCase() : '';
+  if (KNOWN_EXTS.includes(ext)) return name;
+  const resolved = EXT_BY_MIME[(mimeType ?? '').toLowerCase()] ?? (await sniffExt(uri));
+  return resolved ? `${name}.${resolved}` : name;
 };
 
 /**
@@ -147,12 +203,14 @@ export type AttachSource = 'camera' | 'gallery' | 'files';
  * success. The CHOOSER UI lives in the screen (a cross-platform bottom sheet) —
  * we deliberately don't use a multi-button native Alert here, because Android
  * drops extra same-style buttons (only one of camera/gallery/files would show).
- * `guard` wraps the picker so the app-background it causes isn't flagged by the
+ * `formats` are the mode's allowed extensions (e.g. ['PDF']) — the Files picker only lets those
+ * be selected. `guard` wraps the picker so the app-background it causes isn't flagged by the
  * proctoring monitor (pass proctor.runTrusted; defaults to a no-op wrapper).
  */
 export const pickAttachment = (
   source: AttachSource,
   onPicked: (file: PickedFile) => void,
+  formats: string[],
   guard: <V>(fn: () => Promise<V>) => Promise<V> = (fn) => fn(),
 ): void => {
   let fn: () => Promise<PickedFile | null>;
@@ -164,7 +222,7 @@ export const pickAttachment = (
       fn = pickImage; // → ImagePicker.launchImageLibraryAsync
       break;
     default:
-      fn = pickDocument; // → DocumentPicker.getDocumentAsync
+      fn = () => pickDocument(formats); // → DocumentPicker.getDocumentAsync
   }
   logger.info(`[subjective] opening ${source} picker`);
   void guard(fn)

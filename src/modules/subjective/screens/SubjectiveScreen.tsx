@@ -890,6 +890,9 @@ const SubjectiveFlow = ({
     const allowed = formats.map((f) => f.toLowerCase());
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     if (allowed.length > 0 && !allowed.includes(ext)) {
+      logger.info(
+        `[subjective] rejected pick name="${file.name}" ext="${ext}" allowed=${JSON.stringify(allowed)}`,
+      );
       return `Only ${formats.join(', ')} files are allowed.`;
     }
     if (file.sizeBytes != null && file.sizeBytes > maxSizeMB * 1024 * 1024) {
@@ -947,7 +950,14 @@ const SubjectiveFlow = ({
   const chooseSource = (source: AttachSource): void => {
     const kind = attachKind;
     setAttachKind(null);
-    if (kind) pickAttachment(source, (file) => handlePicked(kind, file), proctor.runTrusted);
+    if (kind) {
+      pickAttachment(
+        source,
+        (file) => handlePicked(kind, file),
+        rulesFor(kind).formats,
+        proctor.runTrusted,
+      );
+    }
   };
 
   // Chooser options for the mode. Camera/gallery only appear when the allowed
