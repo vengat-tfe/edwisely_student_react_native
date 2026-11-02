@@ -17,6 +17,7 @@ import {
   ActivityIndicator,
   Image,
   PanResponder,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -24,10 +25,10 @@ import {
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
-import { Touchable } from '@core/components';
+import { Skeleton, Touchable } from '@core/components';
 
-import type { GuideMedia } from '../services/guideMedia';
-import { FONTS, T } from '../theme';
+import type { GuideMedia, GuideVideo } from '../services/guideMedia';
+import { FONTS, PRIMARY, T } from '../theme';
 
 const fmt = (secs: number): string => {
   const s = Math.max(0, Math.floor(secs || 0));
@@ -63,6 +64,12 @@ const MUTED = 'M4 9v6h4l5 4V5L8 9H4zM17 9l4 6M21 9l-4 6';
 const EXPAND = 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5';
 
 export const GuideVideoPlayer = ({ media }: { media: GuideMedia }): JSX.Element => {
+  // A guide recorded in parts carries several videos; the uploader's file names are the tab
+  // labels. Older index entries predate `videos`, so fall back to the single `video`.
+  const videos: GuideVideo[] =
+    media.videos?.length > 0 ? media.videos : [{ url: media.video, title: '' }];
+  const [partIndex, setPartIndex] = useState(0);
+  const activeUrl = videos[Math.min(partIndex, videos.length - 1)]?.url ?? media.video;
   // Created empty: the source is attached once we know whether to pre-buffer.
   const player = useVideoPlayer(null, (p) => {
     p.timeUpdateEventInterval = 0.25;
@@ -90,8 +97,33 @@ export const GuideVideoPlayer = ({ media }: { media: GuideMedia }): JSX.Element 
     currentLiveTimestamp: null,
     currentOffsetFromLive: null,
   });
-  const duration = player.duration || 0;
-
+  // Length comes from the player's own load event, not from reading `player.duration`
+  // during render. Switching back to a part that is already buffered fires no status
+  // change, so nothing re-rendered and the clock kept showing the PREVIOUS part's
+  // length against the new part's tab. `sourceLoad` reports the new length the moment
+  // the item is ready.
+  const [duration, setDuration] = useState(0);
+  // True from the tab tap until the new part's first frame is ready. The stage keeps
+  // showing the PREVIOUS part until then, so a skeleton covers it.
+  const [swapping, setSwapping] = useState(false);
+  const [stageH, setStageH] = useState(0);
+  // Each switch attaches the item twice (the pre-buffer and the deferred swap), so a
+  // load for the part we just LEFT can still report after the tab has changed. Taking
+  // it would stamp that part's length under the new tab. Only the source we are
+  // actually showing counts.
+  const activeUrlRef = useRef(activeUrl);
+  activeUrlRef.current = activeUrl;
+  useEventListener(player, 'sourceLoad', ({ videoSource, duration: loaded }) => {
+    const uri =
+      typeof videoSource === 'string'
+        ? videoSource
+        : videoSource !== null && typeof videoSource === 'object'
+          ? videoSource.uri
+          : undefined;
+    if (uri !== undefined && uri !== activeUrlRef.current) return;
+    setDuration(loaded || 0);
+    setSwapping(false);
+  });
   // One load per video, shared by the pre-buffer and a play tap that beats it.
   //
   // The synchronous `replace` on purpose. `replaceAsync` resolves WITHOUT attaching the
@@ -102,7 +134,7 @@ export const GuideVideoPlayer = ({ media }: { media: GuideMedia }): JSX.Element 
   const load = (): void => {
     if (loadedRef.current) return;
     loadedRef.current = true;
-    player.replace({ uri: media.video }, true);
+    player.replace({ uri: activeUrl }, true);
   };
 
   // Warm the buffer while the user reads the header — unless the connection is metered.
@@ -116,7 +148,43 @@ export const GuideVideoPlayer = ({ media }: { media: GuideMedia }): JSX.Element 
     };
     // Runs once per video; `load` attaches the source only once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [media.video]);
+  }, [activeUrl]);
+
+  // Switching part is a new video: drop the one-load latch and put the card back in its
+  // pre-play state so the thumbnail and play button return rather than a frozen last frame.
+  const firstPartRef = useRef(activeUrl);
+  useEffect(() => {
+    if (firstPartRef.current === activeUrl) return;
+    firstPartRef.current = activeUrl;
+    loadedRef.current = false;
+    setStarted(false);
+    setPending(false);
+    // A drag from the previous part is meaningless now, and so is its length.
+    setDragRatio(null);
+    setDuration(0);
+    // Swap the video only AFTER the new tab has been painted.
+    //
+    // Attaching an item, pausing and seeking are synchronous calls into the native
+    // player, and React runs this effect before the frame is drawn — so doing the swap
+    // here held the pill on its pressed style for about 0.7s after the finger lifted
+    // and the tap read as ignored. Measured on a 0.4s press: 1.13s pressed-to-selected
+    // with the swap inline, one frame with it deferred. A frame is invisible for the
+    // video and the difference between "stuck" and "instant" for the tab.
+    const swap = requestAnimationFrame(() => {
+      // Land PAUSED on the new part. `replace` keeps whatever the player was doing, so
+      // switching mid-playback used to carry straight on into the next part — audio for
+      // a video the student had not asked to watch. Pause first, then attach, and the
+      // card comes back to its thumbnail and play button.
+      player.pause();
+      // This IS the load for the new part; stop the pre-buffer repeating it.
+      loadedRef.current = true;
+      player.replace({ uri: activeUrl }, true);
+      player.currentTime = 0;
+    });
+    return () => cancelAnimationFrame(swap);
+    // `player` is stable for the component's life.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeUrl]);
 
   useEffect(() => {
     if (!fsRequested || !fullscreen) return;
@@ -131,11 +199,18 @@ export const GuideVideoPlayer = ({ media }: { media: GuideMedia }): JSX.Element 
   }, [fsRequested, fullscreen]);
 
   useEffect(() => {
-    if (isPlaying) {
+    if (status === 'error') setSwapping(false);
+  }, [status]);
+
+  useEffect(() => {
+    // Not while a swap is in flight: the pause is deferred by a frame, so the OLD part
+    // is still playing here and marking it started would pull the cover off the stage
+    // and show that part's frame under the new part's tab.
+    if (isPlaying && !swapping) {
       setStarted(true);
       setPending(false);
     }
-  }, [isPlaying]);
+  }, [isPlaying, swapping]);
 
   // At the end, leave fullscreen and go back to the thumbnail and play button, ready to
   // watch again — rather than parking on the last (often black) frame.
@@ -156,6 +231,9 @@ export const GuideVideoPlayer = ({ media }: { media: GuideMedia }): JSX.Element 
     player.play();
   };
 
+  // While a switch is pending, the player's own numbers still describe the PREVIOUS part,
+  // so they are held at zero rather than shown as if they were the new one's.
+
   const ratioAt = (x: number): number => (trackW > 0 ? Math.min(1, Math.max(0, x / trackW)) : 0);
   const pan = PanResponder.create({
     onStartShouldSetPanResponder: () => duration > 0,
@@ -174,99 +252,166 @@ export const GuideVideoPlayer = ({ media }: { media: GuideMedia }): JSX.Element 
   // Stalled = asked to play, but the player is waiting on data.
   const stalled = started && status === 'loading';
 
-  return (
-    <View style={styles.card}>
-      <View style={styles.stage}>
-        <VideoView
-          ref={viewRef}
-          player={player}
-          style={StyleSheet.absoluteFill}
-          contentFit="contain"
-          nativeControls={fullscreen}
-          allowsFullscreen
-          onFullscreenEnter={() => setFullscreen(true)}
-          onFullscreenExit={() => setFullscreen(false)}
-        />
-        {/* The designed thumbnail, as a real image on top — never the player's poster. */}
-        {!started ? (
-          <View style={StyleSheet.absoluteFill}>
-            {media.poster ? (
-              <Image
-                source={{ uri: media.poster }}
-                style={StyleSheet.absoluteFill}
-                resizeMode="cover"
-              />
-            ) : null}
+  const tabs =
+    videos.length > 1 ? (
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.partRow}
+      >
+        {videos.map((v, i) => {
+          const on = i === partIndex;
+          return (
             <Touchable
-              style={styles.bigPlayHit}
-              onPress={toggle}
-              accessibilityLabel="Play walkthrough video"
+              key={v.url}
+              style={[styles.partTab, on && styles.partTabOn]}
+              // Touchable dims what you hold to 0.6, which on these pills reads as the
+              // tab going pale and losing its label rather than as feedback. Its
+              // pressedStyle is applied after the dim, so an explicit opacity cancels
+              // it: the pill simply turns blue when the finger lifts.
+              pressedStyle={styles.partTabPressed}
+              onPress={() => {
+                // Raise the cover HERE, not in the switch effect: an effect runs after
+                // the render it belongs to, so the tab turned blue one frame before the
+                // stage was covered and that frame still showed the previous part.
+                if (v.url !== activeUrl) setSwapping(true);
+                setPartIndex(i);
+              }}
             >
-              <View style={styles.bigPlay}>
-                <Glyph d={PLAY} size={22} fill />
-              </View>
+              <Text style={[styles.partTabText, on && styles.partTabTextOn]} numberOfLines={1}>
+                {v.title || `Part ${i + 1}`}
+              </Text>
             </Touchable>
-          </View>
-        ) : null}
-        {(stalled || pending) && status !== 'error' ? (
-          <View style={styles.spinner} pointerEvents="none">
-            <ActivityIndicator color="#FFFFFF" />
-          </View>
-        ) : null}
-        {status === 'error' ? (
-          <View style={styles.spinner} pointerEvents="none">
-            <Text style={styles.errText}>Video unavailable right now</Text>
-          </View>
-        ) : null}
-      </View>
+          );
+        })}
+      </ScrollView>
+    ) : null;
 
-      <View style={styles.bar}>
-        <Touchable onPress={toggle} hitSlop={8} accessibilityLabel={isPlaying ? 'Pause' : 'Play'}>
-          <Glyph d={isPlaying ? PAUSE : PLAY} fill={!isPlaying} />
-        </Touchable>
-        <Text style={styles.time}>
-          {fmt(played * duration)} / {fmt(duration)}
-        </Text>
+  return (
+    <>
+      {tabs}
+      <View style={styles.card}>
         <View
-          style={styles.trackHit}
-          onLayout={(e: LayoutChangeEvent) => setTrackW(e.nativeEvent.layout.width)}
-          {...pan.panHandlers}
+          style={styles.stage}
+          onLayout={(e: LayoutChangeEvent) => setStageH(Math.round(e.nativeEvent.layout.height))}
         >
-          <View style={styles.track} pointerEvents="none">
-            <View style={[styles.buffered, { width: `${buffered * 100}%` }]} />
-            <View style={[styles.played, { width: `${played * 100}%` }]} />
-          </View>
-          <View
-            pointerEvents="none"
-            style={[styles.knob, { left: Math.max(0, played * trackW - 6) }]}
+          <VideoView
+            ref={viewRef}
+            player={player}
+            style={StyleSheet.absoluteFill}
+            contentFit="contain"
+            nativeControls={fullscreen}
+            allowsFullscreen
+            onFullscreenEnter={() => setFullscreen(true)}
+            onFullscreenExit={() => setFullscreen(false)}
           />
+          {/* The designed thumbnail, as a real image on top — never the player's poster. */}
+          {!started ? (
+            <View style={StyleSheet.absoluteFill}>
+              {media.poster ? (
+                <Image
+                  source={{ uri: media.poster }}
+                  style={StyleSheet.absoluteFill}
+                  resizeMode="cover"
+                />
+              ) : null}
+              <Touchable
+                style={styles.bigPlayHit}
+                onPress={toggle}
+                accessibilityLabel="Play walkthrough video"
+              >
+                <View style={styles.bigPlay}>
+                  <Glyph d={PLAY} size={22} fill />
+                </View>
+              </Touchable>
+            </View>
+          ) : null}
+          {swapping && stageH > 0 ? (
+            <View style={StyleSheet.absoluteFill} pointerEvents="none">
+              <Skeleton width="100%" height={stageH} radius={0} color={T.line} />
+            </View>
+          ) : null}
+          {(stalled || pending) && status !== 'error' ? (
+            <View style={styles.spinner} pointerEvents="none">
+              <ActivityIndicator color="#FFFFFF" />
+            </View>
+          ) : null}
+          {status === 'error' ? (
+            <View style={styles.spinner} pointerEvents="none">
+              <Text style={styles.errText}>Video unavailable right now</Text>
+            </View>
+          ) : null}
         </View>
-        <Touchable
-          onPress={() => {
-            player.muted = !player.muted;
-          }}
-          hitSlop={8}
-          accessibilityLabel={muted ? 'Unmute' : 'Mute'}
-        >
-          <Glyph d={muted ? MUTED : SOUND} />
-        </Touchable>
-        <Touchable
-          onPress={() => {
-            load();
-            setFullscreen(true);
-            setFsRequested(true);
-          }}
-          hitSlop={8}
-          accessibilityLabel="Full screen"
-        >
-          <Glyph d={EXPAND} />
-        </Touchable>
+
+        <View style={styles.bar}>
+          <Touchable onPress={toggle} hitSlop={8} accessibilityLabel={isPlaying ? 'Pause' : 'Play'}>
+            <Glyph d={isPlaying ? PAUSE : PLAY} fill={!isPlaying} />
+          </Touchable>
+          <Text style={styles.time}>
+            {fmt(played * duration)} / {fmt(duration)}
+          </Text>
+          <View
+            style={styles.trackHit}
+            onLayout={(e: LayoutChangeEvent) => setTrackW(e.nativeEvent.layout.width)}
+            {...pan.panHandlers}
+          >
+            <View style={styles.track} pointerEvents="none">
+              <View style={[styles.buffered, { width: `${buffered * 100}%` }]} />
+              <View style={[styles.played, { width: `${played * 100}%` }]} />
+            </View>
+            <View
+              pointerEvents="none"
+              style={[styles.knob, { left: Math.max(0, played * trackW - 6) }]}
+            />
+          </View>
+          <Touchable
+            onPress={() => {
+              player.muted = !player.muted;
+            }}
+            hitSlop={8}
+            accessibilityLabel={muted ? 'Unmute' : 'Mute'}
+          >
+            <Glyph d={muted ? MUTED : SOUND} />
+          </Touchable>
+          <Touchable
+            onPress={() => {
+              load();
+              setFullscreen(true);
+              setFsRequested(true);
+            }}
+            hitSlop={8}
+            accessibilityLabel="Full screen"
+          >
+            <Glyph d={EXPAND} />
+          </Touchable>
+        </View>
       </View>
-    </View>
+    </>
   );
 };
 
 const styles = StyleSheet.create({
+  // Part tabs sit ABOVE the card, on the page background — the card itself is black and
+  // corner-clipped, so tabs inside it would read as part of the video.
+  partRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 18,
+    paddingTop: 4,
+    paddingBottom: 8,
+  },
+  partTab: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  partTabOn: { backgroundColor: PRIMARY, borderColor: PRIMARY },
+  partTabPressed: { opacity: 1 },
+  partTabText: { fontFamily: FONTS.sansMedium, fontSize: 13, color: T.ink2 },
+  partTabTextOn: { fontFamily: FONTS.sansSemibold, color: '#FFFFFF' },
   card: {
     marginHorizontal: 18,
     marginTop: 4,

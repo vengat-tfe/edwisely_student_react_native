@@ -20,10 +20,21 @@ const ROOT = 'documentations/student/';
 const VIDEO_EXT = /\.(mp4|webm|mov|m4v)$/i;
 const IMAGE_EXT = /\.(png|jpe?g|webp|avif)$/i;
 
+/** One walkthrough video. `title` is the S3 file name without its extension, which is what
+ *  the web labels its tabs with ("Subjective Assessment - Part 1"). */
+export interface GuideVideo {
+  url: string;
+  title: string;
+}
+
 export interface GuideMedia {
+  /** The first video. Kept so every existing caller works unchanged. */
   video: string;
   /** Thumbnail — absent when the folder has only a video. */
   poster?: string;
+  /** Every video in the folder, in natural file-name order. One entry for most guides; a
+   *  guide split into parts has several and is shown as tabs. */
+  videos: GuideVideo[];
 }
 
 export type GuideMediaIndex = Record<string, GuideMedia>;
@@ -105,9 +116,16 @@ const listAllKeys = async (prefix: string): Promise<string[]> => {
   return keys;
 };
 
-/** Keys under one college folder → media per feature folder (first video/image wins). */
+/** An S3 key → the file name without its extension, which is the label the uploader chose. */
+const fileTitle = (key: string): string =>
+  decodeURIComponent(key.slice(key.lastIndexOf('/') + 1)).replace(VIDEO_EXT, '');
+
+/** Keys under one college folder → media per feature folder. */
 export const buildIndex = (prefix: string, keys: string[]): GuideMediaIndex => {
-  const found: Record<string, { video?: string; image?: string }> = {};
+  // EVERY video in the folder, not just the first: a guide too long for one recording is
+  // uploaded as "<name> - Part 1.mp4", "<name> - Part 2.mp4" and the player shows them as
+  // tabs, the way the web does. Folders with a single video are unaffected.
+  const found: Record<string, { videos: string[]; image?: string }> = {};
   for (const key of keys) {
     const rest = key.slice(prefix.length);
     const slash = rest.indexOf('/');
@@ -115,15 +133,25 @@ export const buildIndex = (prefix: string, keys: string[]): GuideMediaIndex => {
     const folder = rest.slice(0, slash);
     const file = rest.slice(slash + 1);
     if (!file) continue; // folder marker
-    const entry = (found[folder] ??= {});
-    if (!entry.video && VIDEO_EXT.test(file)) entry.video = key;
+    const entry = (found[folder] ??= { videos: [] });
+    if (VIDEO_EXT.test(file)) entry.videos.push(key);
     if (!entry.image && IMAGE_EXT.test(file)) entry.image = key;
   }
   const index: GuideMediaIndex = {};
-  for (const [folder, { video, image }] of Object.entries(found)) {
-    if (!video) continue; // a folder without a video shows nothing
+  for (const [folder, { videos, image }] of Object.entries(found)) {
+    if (videos.length === 0) continue; // a folder without a video shows nothing
+    // Natural order so "Part 2" sorts before "Part 10" — S3 returns keys lexicographically,
+    // which would not.
+    const ordered = [...videos].sort((a, b) =>
+      fileTitle(a).localeCompare(fileTitle(b), undefined, { numeric: true, sensitivity: 'base' }),
+    );
+    const list: GuideVideo[] = ordered.map((key) => ({
+      url: `${DOCS_MEDIA_BASE}/${encodeKey(key)}`,
+      title: fileTitle(key),
+    }));
     index[canonical(slugify(folder))] = {
-      video: `${DOCS_MEDIA_BASE}/${encodeKey(video)}`,
+      video: list[0]!.url,
+      videos: list,
       ...(image ? { poster: `${DOCS_MEDIA_BASE}/${encodeKey(image)}` } : {}),
     };
   }
