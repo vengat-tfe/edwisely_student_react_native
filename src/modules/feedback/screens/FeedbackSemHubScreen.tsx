@@ -3,16 +3,17 @@
 // assigned) come back as the backend's refusal text and render inline.
 import {
   ActivityIndicator,
+  AppState,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { FeedbackCard } from '../components/FeedbackCard';
 import {
@@ -62,6 +63,28 @@ export const FeedbackSemHubScreen = (): JSX.Element => {
     void hubQ.refetch();
   });
   useFeedbackCampaignEvents(feedbackId, refreshSoon);
+
+  // The realtime nudge is best-effort and only reaches a focused hub, so a student removed
+  // from a subject while inside its form (or while the app was backgrounded) would still see
+  // that card. Re-sync when the hub regains focus and when the app returns to the foreground.
+  const firstFocus = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      if (firstFocus.current) {
+        firstFocus.current = false;
+        return;
+      }
+      void hubQ.refetch();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []),
+  );
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active' && navigation.isFocused()) void hubQ.refetch();
+    });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [navigation]);
 
   // End time reached while the hub is open: pending subjects become missed.
   const hubDeadline = hub?.status === 'open' ? istInstantMs(hub.doe) : null;

@@ -270,6 +270,15 @@ export const FeedbackResponseScreen = (): JSX.Element => {
   const recheckSoon = useCoalesced((): void => void recheckForm(), 400);
   useFeedbackCampaignEvents(feedbackId, recheckSoon);
 
+  // The realtime nudge is best-effort — a removal that happened while the app was
+  // backgrounded (socket down) would otherwise only surface at Submit. Re-check on return.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active' && viewRef.current !== 'submitted') recheckSoon();
+    });
+    return () => sub.remove();
+  }, [recheckSoon]);
+
   // End time reached while an editable form / review is open: the backend refuses every
   // write from then on, so re-check at the deadline instead of letting the student keep
   // answering into a refused save. The server decides (a faculty reopen can outlive doe).
