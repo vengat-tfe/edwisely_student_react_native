@@ -53,6 +53,8 @@ export interface FeedbackSection {
 // ── getMyFeedbacks ──
 export interface FeedbackListItem {
   feedback_id: string;
+  /** The Activity Wall card's activity_id (int surrogate) — null until the campaign has a card. */
+  tracker_activity_id?: number | null;
   type: CampaignType;
   variant: string | null;
   title: string;
