@@ -8,6 +8,7 @@ import { studentCatchupTracksGuide } from './content/studentCatchupTracks';
 import { studentChallengesGuide } from './content/studentChallenges';
 import { studentCoursePageGuide } from './content/studentCoursePage';
 import { studentHomeGuide } from './content/studentHome';
+import { studentMentoringGuide } from './content/studentMentoring';
 import { studentMyCoursesGuide } from './content/studentMyCourses';
 import { studentMyPlannerGuide } from './content/studentMyPlanner';
 import { studentPersonalityGuide } from './content/studentPersonality';
@@ -27,6 +28,7 @@ export type GuideKey =
   | 'catchup-tracks'
   | 'remedial-outcomes'
   | 'student-challenges'
+  | 'student-mentoring'
   | 'student-case-study'
   | 'student-projects'
   | 'student-personality'
@@ -51,6 +53,7 @@ export const GUIDES: Record<GuideKey, GuideEntry> = {
   'catchup-tracks': { key: 'catchup-tracks', doc: studentCatchupTracksGuide },
   'remedial-outcomes': { key: 'remedial-outcomes', doc: studentRemedialOutcomesGuide },
   'student-challenges': { key: 'student-challenges', doc: studentChallengesGuide },
+  'student-mentoring': { key: 'student-mentoring', doc: studentMentoringGuide },
   'student-case-study': { key: 'student-case-study', doc: studentCaseStudyGuide },
   'student-projects': { key: 'student-projects', doc: studentProjectsGuide },
   'student-personality': { key: 'student-personality', doc: studentPersonalityGuide },
