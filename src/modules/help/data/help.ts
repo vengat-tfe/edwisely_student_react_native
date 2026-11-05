@@ -119,6 +119,13 @@ export const HELP_DOCS: HelpDoc[] = [
     cat: 'Growth',
     guide: 'remedial-outcomes',
   },
+  {
+    title: 'Mentoring',
+    desc: 'Your mentor, 1:1s, and the confidential Wellbeing Cell.',
+    icon: 'chat',
+    cat: 'Growth',
+    guide: 'student-mentoring',
+  },
   // ── Your account ────────────────────────────────────────────────
   {
     title: 'Profile & resume',

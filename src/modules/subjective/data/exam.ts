@@ -462,7 +462,19 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   // accepts on submit — so we use the API's list verbatim and fall back to PDF
   // only (NOT the broad prototype list) when it's absent, otherwise the UI would
   // advertise/allow types (e.g. DOCX) the backend then rejects at submission.
-  const apiFormats = data.one_go_formats?.map((f) => f.toUpperCase()).filter(Boolean) ?? [];
+  // Normalised to bare extensions: the server may send ".pdf", " pdf" or "application/pdf",
+  // which never matched the picked file's extension (a real PDF got "Only PDF files allowed").
+  const apiFormats =
+    data.one_go_formats
+      ?.map((f) =>
+        String(f)
+          .trim()
+          .toLowerCase()
+          .replace(/^.*\//, '') // application/pdf → pdf
+          .replace(/^\./, '')
+          .toUpperCase(),
+      )
+      .filter(Boolean) ?? [];
   const upload = {
     maxFiles: data.max_files_allowed ?? base.upload.maxFiles,
     maxSizeMB: data.one_go_max_size_mb ?? base.upload.maxSizeMB,
