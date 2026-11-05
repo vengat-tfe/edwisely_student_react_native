@@ -22,6 +22,7 @@ import courseRegistrationModule from '@modules/course-registration';
 import dashboardModule from '@modules/dashboard';
 import discussionsModule from '@modules/discussions';
 import gocodeModule from '@modules/gocode';
+import liveClassModule from '@modules/live-class';
 import liveInteractiveTeachingModule from '@modules/live-interactive-teaching';
 import helpModule from '@modules/help';
 import mentoringModule from '@modules/mentoring';
@@ -62,6 +63,7 @@ export const ALL_MODULES: ModuleDefinition[] = [
   codingAssessmentModule,
   activitywallModule,
   liveInteractiveTeachingModule,
+  liveClassModule,
   helpModule,
   practiceTestsModule,
   mentoringModule,

@@ -25,6 +25,7 @@ import {
 } from '@tanstack/react-query';
 
 import { isOfflineError } from '@core/api';
+import { isModuleEnabled } from '@core/config/env';
 import { Touchable } from '@core/components';
 import { ensureOnline, showAlert, showToast, withLoader } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
@@ -399,6 +400,19 @@ export function WallScreen(): JSX.Element {
       parent?.navigate('projects', {
         screen: 'ProjectsDetail',
         params: { projectId: String(a.activityId) },
+      });
+      return;
+    }
+    // Live Class (28 — Meet / Teams / Zoom): CTA is always "Open" → the class detail (Live Class
+    // handoff §9). Never join from the wall — Join lives on the detail screen.
+    if (a.featureId === 28) {
+      if (!isModuleEnabled('live-class')) {
+        showToast('Live classes are not available yet.');
+        return;
+      }
+      parent?.navigate('live-class', {
+        screen: 'LiveClassDetail',
+        params: { liveClassId: a.activityId, title: a.title },
       });
       return;
     }

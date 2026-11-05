@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
 import { BRAND_LETTER, PRODUCT_NAME } from '@core/config/brandStrings';
+import { isModuleEnabled } from '@core/config/env';
 import { mirrorFeature, useDoubleBackExit, useFeature } from '@core/hooks';
 import { ensurePushDeviceSynced } from '@core/push';
 import { ensureOnline, showAlert, showConfirm, showToast, withLoader } from '@core/utils';
@@ -90,9 +91,12 @@ const ROUTE: Record<string, string> = {
   // Interactive Teaching at its JoinSession (code/QR entry). There's no direct-to-lobby deep link:
   // the lobby/live screens need a validated session (LiveJoinParams from validateCode), so the
   // entered code — not the menu item — decides survey vs. class (via test_type).
-  // ('live-survey' / 'live-class' are intentionally NOT mapped → they show a "coming soon" toast.)
+  // ('live-survey' is intentionally NOT mapped → it shows a "coming soon" toast.)
   join: 'live-interactive-teaching',
   'live-interactive': 'live-interactive-teaching',
+  // Live Class (feature 28 — Meet / Teams / Zoom). Mapped only for brands that ship the module;
+  // otherwise the drawer item keeps its "coming soon" toast.
+  ...(isModuleEnabled('live-class') ? { 'live-class': 'live-class' } : {}),
 };
 
 // Which Home section(s) a visit to a given target can change → refetched (silently) ONLY
@@ -595,6 +599,14 @@ export const HomeScreen = (): JSX.Element => {
         params: wantsResult
           ? { assessmentId: String(activityId) }
           : { assessmentId: String(activityId), attempted: action === 'Resume' },
+      });
+      return;
+    }
+    if (activityId && featureId === 28 && isModuleEnabled('live-class')) {
+      // Live Class → the class detail (Join lives there), same as the Activity Wall.
+      parent?.navigate('live-class', {
+        screen: 'LiveClassDetail',
+        params: { liveClassId: activityId },
       });
       return;
     }

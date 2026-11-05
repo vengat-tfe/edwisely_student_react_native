@@ -57,9 +57,12 @@ const PLUM_ROUTES = new Set([
 // (white bar), so we drill into its nested route — these sub-routes keep the plum bar.
 const ASSESSMENTS_PLUM = new Set(['AssessmentsHome', 'AssessmentsIntro', 'AssessmentsSubmitted']);
 const GOCODE_PLUM = new Set(['GoCodeHome']);
+// Live Class: list + detail draw a plum gradient header; the material previewer is white.
+const LIVE_CLASS_PLUM = new Set(['LiveClassList', 'LiveClassDetail']);
 const NESTED_PLUM: Record<string, Set<string>> = {
   assessments: ASSESSMENTS_PLUM,
   gocode: GOCODE_PLUM,
+  'live-class': LIVE_CLASS_PLUM,
 };
 const syncStatusBar = (): void => {
   const root = navigationRef.getRootState();

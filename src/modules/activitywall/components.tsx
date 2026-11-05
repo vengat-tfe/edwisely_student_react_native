@@ -625,10 +625,17 @@ export function FacultyActivity({
   const isLive = a.featureId === 2 || a.featureId === 10;
   // A real, tappable navigation button (Start / Resume / View Results). view_test_disabled renders
   // a disabled button; awaiting_results renders as plain text — neither is "actionable".
-  const actionable = bp === 'start_test' || bp === 'resume_test' || bp === 'view_results';
+  // Live Class (28) ignores button_phase: always a tappable "Open" (Live Class handoff §9).
+  const isLiveClass = a.featureId === 28;
+  const actionable =
+    isLiveClass || bp === 'start_test' || bp === 'resume_test' || bp === 'view_results';
   // Feedback with results out → the score figure replaces the View Results button.
   const feedbackScore = isFeedbackResultsOut(a);
-  const displayAction = isLive && (bp === 'start_test' || bp === 'resume_test') ? 'Join' : a.action;
+  const displayAction = isLiveClass
+    ? 'Open'
+    : isLive && (bp === 'start_test' || bp === 'resume_test')
+      ? 'Join'
+      : a.action;
   const actionColor = inkOn(PRIMARY);
 
   return (

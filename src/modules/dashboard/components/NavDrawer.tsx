@@ -65,7 +65,8 @@ const GROUPS: NavGroup[] = [
     items: [
       { label: 'Discussions', icon: Icon.chat, k: 'discussions' },
       // Live interactive learning opens Live Interactive Teaching at JoinSession (code/QR entry) —
-      // see the ROUTE note in HomeScreen. Live survey / Live class are not wired yet → coming soon.
+      // see the ROUTE note in HomeScreen. Live survey is not wired yet → coming soon. Live class opens
+      // the live-class module where the brand ships it (ROUTE); `m` is the toast for brands that don't.
       { label: 'Live interactive learning', icon: Icon.layers, k: 'live-interactive' },
       { label: 'Live survey', icon: Icon.barChart, k: 'live-survey', m: soon('Live survey') },
       { label: 'Live class', icon: Icon.video, k: 'live-class', m: soon('Live class') },
