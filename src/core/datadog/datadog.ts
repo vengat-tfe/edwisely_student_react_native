@@ -7,8 +7,13 @@ export const datadogNoop: DatadogSeam = {
     /* no-op */
   },
   isEnabled: () => false,
-  startNavigationTracking: () => {
-    /* no-op */
+  views: {
+    onScreenChange: () => {
+      /* no-op */
+    },
+    onAppStateChange: () => {
+      /* no-op */
+    },
   },
   rum: {
     setUser: () => {
