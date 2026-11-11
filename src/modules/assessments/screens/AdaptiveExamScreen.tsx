@@ -660,10 +660,8 @@ export const AdaptiveExamScreen = (): JSX.Element => {
               <Text style={[styles.qNumText, { color: tone.ink }]}>{runner.position}</Text>
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
+              {/* Topic code (e.g. JAVA_OOP) is an internal id — not shown to the student. */}
               <Text style={styles.qHeadTitle}>Question {runner.position}</Text>
-              {current.topicCode ? (
-                <Text style={styles.qHeadTopic}>{current.topicCode}</Text>
-              ) : null}
             </View>
             {current.isAiPicker ? (
               <View style={styles.fallbackBadge}>
@@ -1019,14 +1017,6 @@ const styles = StyleSheet.create({
   qNum: { width: 30, height: 30, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   qNumText: { fontFamily: FONTS.monoBold, fontSize: 13 },
   qHeadTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 15 },
-  qHeadTopic: {
-    fontSize: 10,
-    fontFamily: FONTS.mono,
-    color: T.mutedSoft,
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-    marginTop: 2,
-  },
   fallbackBadge: {
     marginLeft: 'auto',
     paddingVertical: 4,
