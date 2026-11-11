@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AppState } from 'react-native';
 import {
   DarkTheme,
   DefaultTheme,
@@ -57,9 +58,12 @@ const PLUM_ROUTES = new Set([
 // (white bar), so we drill into its nested route — these sub-routes keep the plum bar.
 const ASSESSMENTS_PLUM = new Set(['AssessmentsHome', 'AssessmentsIntro', 'AssessmentsSubmitted']);
 const GOCODE_PLUM = new Set(['GoCodeHome']);
+// Live Class: list + detail draw a plum gradient header; the material previewer is white.
+const LIVE_CLASS_PLUM = new Set(['LiveClassList', 'LiveClassDetail']);
 const NESTED_PLUM: Record<string, Set<string>> = {
   assessments: ASSESSMENTS_PLUM,
   gocode: GOCODE_PLUM,
+  'live-class': LIVE_CLASS_PLUM,
 };
 const syncStatusBar = (): void => {
   const root = navigationRef.getRootState();
@@ -139,9 +143,25 @@ export const RootNavigator = (): JSX.Element => {
   usePushNotificationRedirect(isAuthed, navReady);
   const onNavReady = useCallback(() => {
     setNavReady(true);
-    // Start RUM view tracking once the container is ready (navigationRef is now attached).
-    datadog.startNavigationTracking(navigationRef);
+    // Start manual RUM view tracking once the container is ready (navigationRef is now attached).
+    // Views are started by @core/datadog, NOT automatic nav tracking, so screen time excludes
+    // background time (see DatadogViews). Fire the first view for the launch route.
+    datadog.views.onScreenChange(navigationRef.getCurrentRoute());
     syncStatusBar();
+  }, []);
+
+  // Feed app foreground/background transitions to the Datadog view tracker so background time is
+  // parked under the `background` view and screen views hold only foreground time.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => datadog.views.onAppStateChange(s));
+    return () => sub.remove();
+  }, []);
+
+  // Drive both the status-bar icon style and the Datadog view off every navigation state change:
+  // a new focused route starts a new RUM view (new visit) via the seam.
+  const onNavStateChange = useCallback(() => {
+    syncStatusBar();
+    datadog.views.onScreenChange(navigationRef.getCurrentRoute());
   }, []);
 
   const modules = useMemo(() => resolveEnabledModules(ALL_MODULES, env.flavor.enabledModules), []);
@@ -188,7 +208,7 @@ export const RootNavigator = (): JSX.Element => {
       linking={linking}
       theme={navTheme}
       onReady={onNavReady}
-      onStateChange={syncStatusBar}
+      onStateChange={onNavStateChange}
     >
       {/* GC_015 — disable the iOS left→right swipe-back gesture app-wide (module-to-module
           level here; each module stack also sets gestureEnabled:false). */}

@@ -12,7 +12,6 @@ import { DATADOG } from '@core/config/environments';
 import type { DatadogSeam, DatadogUser } from './types';
 
 type DdSdk = typeof import('@datadog/mobile-react-native');
-type DdNav = typeof import('@datadog/mobile-react-navigation');
 
 // `undefined` = not yet resolved · `null` = unavailable (require failed / native module absent).
 let sdk: DdSdk | null | undefined;
@@ -25,18 +24,6 @@ const getSdk = (): DdSdk | null => {
     sdk = null;
   }
   return sdk;
-};
-
-let navMod: DdNav | null | undefined;
-const getNav = (): DdNav | null => {
-  if (navMod !== undefined) return navMod;
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    navMod = require('@datadog/mobile-react-navigation') as DdNav;
-  } catch {
-    navMod = null;
-  }
-  return navMod;
 };
 
 type DdSr = typeof import('@datadog/mobile-react-native-session-replay');
@@ -61,6 +48,62 @@ const getSr = (): DdSr | null => {
 const srStartRecording = (): void => {
   try {
     void getSr()?.SessionReplay.startRecording();
+  } catch {
+    /* swallow — telemetry must never crash the app */
+  }
+};
+
+// ── Manual foreground/background view tracking ────────────────────────────────────────────────
+// Mirrors web (edwisely-student-frontend src/lib/datadog.ts): every RUM view is started here (NOT
+// by @datadog/mobile-react-navigation), so screen views hold only FOREGROUND time and background
+// time is parked under a view named `background`. One `visit_id` stitches a visit's segments
+// together across a background/foreground round-trip. See DatadogViews in types.ts for the model.
+const BACKGROUND_VIEW_NAME = 'background';
+// `Record<string, unknown>` params may hold personal values; only whitelist-safe primitive ids go
+// into page_path. Keys that could carry PII are dropped so a view/path never leaks a student.
+const PII_PARAM_KEYS = new Set([
+  'name',
+  'email',
+  'phone',
+  'mobile',
+  'token',
+  'password',
+  'otp',
+  'username',
+]);
+
+let viewRouteKey = ''; // react-navigation route.key — unique per screen INSTANCE
+let viewName = ''; // route.name, e.g. 'CourseDetail' — the @view.name (never a raw id)
+let viewPagePath = ''; // concrete location incl. non-PII ids → @context.page_path
+let viewVisitId = ''; // one visit; reused across this screen's background/foreground segments
+let viewBackgrounded = false; // true while the `background` view is the active one
+
+const newVisitId = (): string => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+// route.name + any non-PII primitive param values, e.g. CourseDetail/CS3401/study.
+const toPagePath = (route: { name: string; params?: Record<string, unknown> }): string => {
+  const parts = [route.name];
+  if (route.params) {
+    for (const [k, v] of Object.entries(route.params)) {
+      if (PII_PARAM_KEYS.has(k.toLowerCase())) continue;
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+        parts.push(String(v));
+      }
+    }
+  }
+  return parts.join('/');
+};
+
+// Start (or restart) the current screen's view — a fresh segment keyed uniquely per start so
+// repeat visits to the same route are distinct views. Starting a view auto-stops the previous one.
+const startScreenView = (): void => {
+  const dd = getSdk();
+  if (!dd || !viewRouteKey) return;
+  try {
+    void dd.DdRum.startView(`${viewRouteKey}:${viewVisitId}:${Date.now()}`, viewName, {
+      page_path: viewPagePath,
+      visit_id: viewVisitId,
+    });
   } catch {
     /* swallow — telemetry must never crash the app */
   }
@@ -191,14 +234,39 @@ const datadogDdog: DatadogSeam = {
 
   isEnabled: () => initialized,
 
-  startNavigationTracking: (ref) => {
-    const nav = getNav();
-    if (!nav) return;
-    try {
-      nav.DdRumReactNavigationTracking.startTrackingViews(ref as never);
-    } catch {
-      /* swallow */
-    }
+  views: {
+    onScreenChange: (route) => {
+      // Same screen instance (incl. returning from background) → not a new visit.
+      if (!route || route.key === viewRouteKey) return;
+      viewRouteKey = route.key;
+      viewName = route.name;
+      viewPagePath = toPagePath(route);
+      viewVisitId = newVisitId();
+      // Navigating while backgrounded: record the new route but defer the view to the next
+      // `active` (web does the same — a view only starts once visible).
+      if (!viewBackgrounded) startScreenView();
+    },
+    onAppStateChange: (state) => {
+      const dd = getSdk();
+      if (!dd) return;
+      if (state === 'background' && !viewBackgrounded) {
+        // End the screen view and start `background` carrying the screen that was open (same visit).
+        viewBackgrounded = true;
+        try {
+          void dd.DdRum.startView(`background:${viewVisitId}:${Date.now()}`, BACKGROUND_VIEW_NAME, {
+            page_path: viewPagePath,
+            visit_id: viewVisitId,
+          });
+        } catch {
+          /* swallow */
+        }
+      } else if (state === 'active' && viewBackgrounded) {
+        // Return from background → fresh foreground segment of the same visit.
+        viewBackgrounded = false;
+        startScreenView();
+      }
+      // `inactive` is intentionally ignored (iOS Control Center / app-switcher blips), matching web.
+    },
   },
 
   rum: {

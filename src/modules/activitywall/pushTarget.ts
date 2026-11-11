@@ -10,6 +10,8 @@
 // Pure + UI-free: the app layer (usePushNotificationRedirect) decides WHEN to navigate (session
 // restored, logged in, navigator ready) and how to stack it (wall underneath, so Back → wall).
 
+const LIVE_CLASS_FEATURE_ID = 28;
+
 /** Route name of the wall itself — the fallback destination. */
 export const ACTIVITY_WALL_ROUTE = 'activitywall';
 
@@ -37,8 +39,23 @@ export const resolvePushTarget = (
 ): PushTarget | null => {
   const featureId = toInt(data?.feature_id);
   if (featureId == null) return null; // not an activity push — just open the app
-  const id = toInt(data?.test_id);
   const wall: PushTarget = { route: ACTIVITY_WALL_ROUTE };
+  // Live Class (28) pushes carry the class id in `live_class_id` / `entity_id`, NOT `test_id`
+  // (Live Class handoff §7: check-in started, RSVP reminder, cancelled, rescheduled). Tap → the
+  // class detail; a check-in push sets `checkin` so the detail refetches and shows the banner.
+  if (featureId === LIVE_CLASS_FEATURE_ID) {
+    const classId = toInt(data?.live_class_id) ?? toInt(data?.entity_id);
+    // (A brand without the module falls back to the wall in usePushNotificationRedirect.)
+    if (classId == null) return wall;
+    return {
+      route: 'live-class',
+      params: {
+        screen: 'LiveClassDetail',
+        params: { liveClassId: classId, checkin: data?.checkin_id != null },
+      },
+    };
+  }
+  const id = toInt(data?.test_id);
   if (id == null) return wall;
 
   switch (featureId) {
