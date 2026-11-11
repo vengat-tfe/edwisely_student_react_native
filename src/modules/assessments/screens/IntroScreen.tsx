@@ -30,7 +30,7 @@ import {
   Skeleton,
   Touchable,
 } from '@core/components';
-import { preflightText, showAlert } from '@core/utils';
+import { preflightText, showAlert, showConfirm } from '@core/utils';
 
 import { cardStyle, Eyebrow, GradientHeader, PrimaryButton, SecHead } from '../components';
 import { ADP, OBJ } from '../data/assessments';
@@ -291,8 +291,21 @@ export const IntroScreen = (): JSX.Element => {
   useEffect(() => {
     if (!realQ?.isError || alertedRef.current) return;
     alertedRef.current = true;
-    showAlert(objErrorMessage(realQ.error), () => navigation.goBack());
-  }, [realQ, navigation]);
+    const message = objErrorMessage(realQ.error);
+    // Adaptive 409 "Test has already been submitted" (handoff Flow 20) → offer the results.
+    if (isRealAdaptive && /already\s+(been\s+)?submitted/i.test(message)) {
+      showConfirm({
+        title: 'Test already submitted',
+        message,
+        confirmText: 'View results',
+        cancelText: 'Close',
+        onConfirm: () => navigation.replace('AdaptiveResults', { testId }),
+        onCancel: () => navigation.goBack(),
+      });
+      return;
+    }
+    showAlert(message, () => navigation.goBack());
+  }, [realQ, navigation, isRealAdaptive, testId]);
 
   // Auto re-check of the device-check modal. These two hooks live ABOVE the loading/error early
   // return so hook order stays stable. `rechecking` guards overlapping re-checks; `recheckRef`

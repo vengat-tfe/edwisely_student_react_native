@@ -4,7 +4,17 @@
 // keep the prototype look; difficulty is not exposed per-question (the fallback badge and
 // topic replace the mock difficulty pill).
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  AppState,
+  BackHandler,
+  Image,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,6 +28,7 @@ import {
 
 import { datadog } from '@core/datadog';
 import {
+  EmptyState,
   ErrorState,
   ExamCallOverlay,
   GuidedAccessExamMarker,
@@ -34,7 +45,7 @@ import { useAppSelector } from '@store/hooks';
 
 import { PrimaryButton } from '../components';
 import { Icon } from '../Icons';
-import { isRichContent, RichText } from '../RichContent';
+import { ImageViewer, isRichContent, RichText } from '../RichContent';
 import { useAdaptiveRunner, type AdaptiveSubmitReasonKey } from '../hooks/useAdaptiveRunner';
 import {
   appendAdpProctorLog,
@@ -82,11 +93,20 @@ export const AdaptiveExamScreen = (): JSX.Element => {
 
   const testId = params?.testId ?? 0;
   const runner = useAdaptiveRunner(testId);
+  const runnerRef = useRef(runner);
+  runnerRef.current = runner;
   const meta = runner.init.data;
   const current = runner.current;
+  // getTest can return 200 "No questions available yet" with an empty questions[] (the bank isn't
+  // populated yet). Show that instead of an endless "Preparing" loader, and hold the countdown.
+  const noQuestions = !!meta && meta.questions.length === 0;
+  const noQuestionsRef = useRef(noQuestions);
+  noQuestionsRef.current = noQuestions;
 
   const [secs, setSecs] = useState<number | null>(null);
-  const [sheet, setSheet] = useState<'end' | null>(null);
+  // 'end' = End-test confirm · 'done' = "Questions completed" (engine/fallback bank exhausted).
+  const [sheet, setSheet] = useState<'end' | 'done' | null>(null);
+  const [viewer, setViewer] = useState<string | null>(null); // full-screen image (question/option)
   const finishingRef = useRef(false);
   // `finishingRef` doubles as the guard's isExamEnding (skip re-pinning while submitting/navigating).
   const isExamEnding = useCallback(() => finishingRef.current, []);
@@ -345,9 +365,47 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     void submitRef.current(trigger);
   }, []);
 
+  // ⚠️ PLATFORM: Android-only — hardware/gesture back. Never leave the test silently: close an
+  // open image / sheet first, otherwise open the End-test confirm (mirrors ObjectiveExamScreen).
+  // iOS has no hardware back, and swipe-back is disabled on this stack (routes.tsx).
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (finishingRef.current) return false; // already submitting/leaving → let it proceed
+      if (viewer) setViewer(null);
+      else if (sheet) setSheet(null);
+      else setSheet('end');
+      return true;
+    });
+    return () => sub.remove();
+  }, [sheet, viewer]);
+
+  // Left mid-test WITHOUT a submit (handoff Flow 13) — the screen is being removed by any other
+  // navigation (a push-notification jump, a stack reset…). Silent auto-submit as an interruption
+  // (type 2). Uses `beforeRemove`, not an unmount cleanup, so a dev Fast Refresh never submits.
+  // Skipped once finishing (our own replace → Submitted) and before the first question showed.
+  const startedRef = useRef(false);
+  if (current) startedRef.current = true;
+  useEffect(
+    () =>
+      navigation.addListener('beforeRemove', () => {
+        if (finishingRef.current || !startedRef.current) return;
+        finishingRef.current = true;
+        void runnerRef.current.finalSubmit('interruption');
+      }),
+    [navigation],
+  );
+
+  // "Questions completed" — open once each time the engine (or the fallback bank) runs dry at the
+  // frontier. Review → back to Q1 (Prev/Next as usual); Submit → manual final submission.
+  const noMorePrevRef = useRef(false);
+  useEffect(() => {
+    if (runner.noMore && !noMorePrevRef.current && !finishingRef.current) setSheet('done');
+    noMorePrevRef.current = runner.noMore;
+  }, [runner.noMore]);
+
   // Whole-test countdown; frozen while faculty-paused; auto-submit (timeout) at 0.
   useEffect(() => {
-    if (secs == null || paused) return undefined;
+    if (secs == null || paused || noQuestions) return undefined;
     if (secs <= 0) {
       void submitFinal('timeout');
       return undefined;
@@ -355,7 +413,7 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     const t = setTimeout(() => setSecs((s) => (s == null ? s : s - 1)), 1000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- per-tick effect
-  }, [secs, paused]);
+  }, [secs, paused, noQuestions]);
 
   // Background-time correction + kiosk-prompt grace (mirrors objective). The countdown is a JS
   // setTimeout the OS suspends in the background; on return, subtract the elapsed wall-seconds (via
@@ -374,7 +432,7 @@ export const AdaptiveExamScreen = (): JSX.Element => {
       disarmTabGrace(2500); // the return re-pin prompt
       const away = bgAt != null ? Math.floor((Date.now() - bgAt) / 1000) : 0;
       bgAt = null;
-      if (away <= 0 || finishingRef.current || pausedRef.current) return;
+      if (away <= 0 || finishingRef.current || pausedRef.current || noQuestionsRef.current) return;
       setSecs((cur) => {
         if (cur == null) return cur;
         const next = capToDoe(Math.max(0, cur - away));
@@ -473,8 +531,12 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     if (runner.advancing || runner.submitting) return;
     // Next POSTs at the frontier (submit → fetch next) AND when re-submitting a changed earlier
     // answer; a plain cached forward-move between served questions is offline-safe. Guard online only
-    // when it will actually hit the network. The shared "No internet" alert fires here.
-    if ((runner.atFrontier || runner.currentDirty) && !ensureOnline()) return;
+    // when it will actually hit the network with NO safety net. A frontier Next WITH a fallback
+    // available is allowed through even offline: the submit fails (silently, silentOffline) and the
+    // runner serves a local bank question — matching the webapp (web has no online guard at all).
+    // With no fallback left we still block + alert, so an offline student never ends the test early.
+    const guardFrontier = runner.atFrontier && !runner.hasFallback;
+    if ((guardFrontier || runner.currentDirty) && !ensureOnline()) return;
     void runner.goNext();
   };
 
@@ -501,6 +563,34 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     return (
       <View style={[styles.screen, { paddingTop: insets.top + 40 }]}>
         <ErrorState error={runner.init.error} onRetry={() => void runner.init.refetch()} />
+      </View>
+    );
+  }
+  if (noQuestions) {
+    if (runner.init.isFetching) {
+      return (
+        <View style={styles.screen}>
+          <Loader label="Checking for questions…" color={tone.solid} />
+        </View>
+      );
+    }
+    return (
+      <View style={[styles.screen, { paddingTop: insets.top + 40 }]}>
+        <EmptyState
+          title="No questions available yet"
+          body={
+            meta.message || 'Questions for this test are still being prepared. Try again shortly.'
+          }
+          actionLabel="Retry"
+          onAction={() => void runner.init.refetch()}
+        />
+        <Touchable
+          accessibilityLabel="Go back"
+          onPress={() => navigation.goBack()}
+          style={styles.emptyBack}
+        >
+          <Text style={styles.errText}>Go back</Text>
+        </Touchable>
       </View>
     );
   }
@@ -570,10 +660,8 @@ export const AdaptiveExamScreen = (): JSX.Element => {
               <Text style={[styles.qNumText, { color: tone.ink }]}>{runner.position}</Text>
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
+              {/* Topic code (e.g. JAVA_OOP) is an internal id — not shown to the student. */}
               <Text style={styles.qHeadTitle}>Question {runner.position}</Text>
-              {current.topicCode ? (
-                <Text style={styles.qHeadTopic}>{current.topicCode}</Text>
-              ) : null}
             </View>
             {current.isAiPicker ? (
               <View style={styles.fallbackBadge}>
@@ -589,43 +677,94 @@ export const AdaptiveExamScreen = (): JSX.Element => {
           ) : (
             <Text style={styles.qText}>{current.name}</Text>
           )}
+          {/* question image (below the question) — tap to view full-screen */}
+          {current.questionImg ? (
+            <Touchable
+              accessibilityLabel="View question image"
+              onPress={() => setViewer(current.questionImg ?? null)}
+              style={styles.qImageWrap}
+            >
+              <Image
+                source={{ uri: current.questionImg }}
+                style={styles.qImage}
+                resizeMode="contain"
+              />
+            </Touchable>
+          ) : null}
+          {current.fieldType === 2 ? (
+            <Text style={styles.msqHint}>Select all that apply</Text>
+          ) : null}
 
-          <View style={{ gap: 10 }}>
-            {current.options.map((opt, k) => {
-              const on = runner.selected.includes(opt.id);
-              return (
-                <Touchable
-                  key={opt.id}
-                  accessibilityLabel={opt.name}
-                  onPress={() => runner.select(opt.id)}
-                  style={[
-                    styles.opt,
-                    {
-                      borderColor: on ? tone.solid : T.line,
-                      backgroundColor: on ? tone.soft : T.surface,
-                    },
-                  ]}
-                >
-                  <View
-                    style={[styles.optLetter, { backgroundColor: on ? tone.solid : T.surfaceAlt }]}
+          {current.fieldType === 3 ? (
+            <View>
+              <Text style={styles.numLabel}>YOUR ANSWER</Text>
+              <TextInput
+                value={runner.numericText}
+                onChangeText={runner.setNumeric}
+                placeholder="Type the numeric answer"
+                placeholderTextColor={T.mutedSoft}
+                // ⚠️ PLATFORM: iOS `numeric` pad has no minus / decimal — use numbers-and-punctuation
+                // there; Android `numeric` already offers both (mirrors practice-tests ExamPhase).
+                keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
+                maxLength={7}
+                style={[styles.numInput, { borderColor: runner.numericText ? tone.solid : T.line }]}
+              />
+            </View>
+          ) : (
+            <View style={{ gap: 10 }}>
+              {current.options.map((opt, k) => {
+                const on = runner.selected.includes(opt.id);
+                return (
+                  <Touchable
+                    key={opt.id}
+                    accessibilityLabel={opt.name}
+                    onPress={() => runner.select(opt.id)}
+                    style={[
+                      styles.opt,
+                      {
+                        borderColor: on ? tone.solid : T.line,
+                        backgroundColor: on ? tone.soft : T.surface,
+                      },
+                    ]}
                   >
-                    <Text
-                      style={[styles.optLetterText, { color: on ? inkOn(tone.solid) : T.muted }]}
+                    <View
+                      style={[
+                        styles.optLetter,
+                        { backgroundColor: on ? tone.solid : T.surfaceAlt },
+                      ]}
                     >
-                      {String.fromCharCode(65 + k)}
-                    </Text>
-                  </View>
-                  {isRichContent(opt.name) ? (
-                    <View style={{ flex: 1 }}>
-                      <RichText value={opt.name} />
+                      <Text
+                        style={[styles.optLetterText, { color: on ? inkOn(tone.solid) : T.muted }]}
+                      >
+                        {String.fromCharCode(65 + k)}
+                      </Text>
                     </View>
-                  ) : (
-                    <Text style={styles.optText}>{opt.name}</Text>
-                  )}
-                </Touchable>
-              );
-            })}
-          </View>
+                    {isRichContent(opt.name) ? (
+                      <View style={{ flex: 1 }}>
+                        <RichText value={opt.name} />
+                      </View>
+                    ) : (
+                      <Text style={styles.optText}>{opt.name}</Text>
+                    )}
+                    {/* option image (to the right) — tap to view full-screen */}
+                    {opt.img ? (
+                      <Touchable
+                        accessibilityLabel="View option image"
+                        onPress={() => setViewer(opt.img ?? null)}
+                        style={styles.optThumbWrap}
+                      >
+                        <Image
+                          source={{ uri: opt.img }}
+                          style={styles.optThumb}
+                          resizeMode="cover"
+                        />
+                      </Touchable>
+                    ) : null}
+                  </Touchable>
+                );
+              })}
+            </View>
+          )}
 
           <View style={styles.hintRow}>
             <Icon.info size={13} color={T.mutedSoft} />
@@ -667,6 +806,8 @@ export const AdaptiveExamScreen = (): JSX.Element => {
           </View>
         </View>
 
+        {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
+
         {/* ── end confirm ── */}
         {sheet === 'end' ? (
           <>
@@ -704,6 +845,52 @@ export const AdaptiveExamScreen = (): JSX.Element => {
                   style={styles.keepBtn}
                 >
                   <Text style={styles.keepText}>Keep going</Text>
+                </Touchable>
+              </View>
+            </View>
+          </>
+        ) : null}
+
+        {/* ── questions completed (engine / fallback bank exhausted) ── */}
+        {sheet === 'done' ? (
+          <>
+            <Touchable
+              accessibilityLabel="Close"
+              onPress={() => setSheet(null)}
+              style={styles.backdrop}
+            >
+              <View />
+            </Touchable>
+            <View style={[styles.sheet, { paddingBottom: insets.bottom + 22 }]}>
+              <View style={styles.grabber} />
+              <View style={[styles.endIcon, { backgroundColor: tone.soft }]}>
+                <Icon.check size={19} color={tone.solid} />
+              </View>
+              <Text style={styles.confirmTitle}>Questions completed</Text>
+              <Text style={styles.confirmSub}>
+                You&apos;ve answered all the questions in this test. Review your answers or submit
+                now.
+              </Text>
+              <View style={{ gap: 9, marginTop: 18 }}>
+                <Touchable
+                  accessibilityLabel="Submit test"
+                  onPress={() => {
+                    setSheet(null);
+                    void submitFinal('manual');
+                  }}
+                  style={[styles.leaveBtn, { backgroundColor: tone.solid }]}
+                >
+                  <Text style={[styles.leaveText, { color: inkOn(tone.solid) }]}>Submit test</Text>
+                </Touchable>
+                <Touchable
+                  accessibilityLabel="Review answers"
+                  onPress={() => {
+                    setSheet(null);
+                    runner.goTo(0);
+                  }}
+                  style={styles.keepBtn}
+                >
+                  <Text style={styles.keepText}>Review answers</Text>
                 </Touchable>
               </View>
             </View>
@@ -788,6 +975,7 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   errText: { fontSize: 14, color: T.muted, textAlign: 'center', fontFamily: FONTS.sansMedium },
+  emptyBack: { alignSelf: 'center', paddingVertical: 12, paddingHorizontal: 20, marginBottom: 40 },
   topBar: {
     paddingHorizontal: 14,
     paddingBottom: 10,
@@ -829,14 +1017,6 @@ const styles = StyleSheet.create({
   qNum: { width: 30, height: 30, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   qNumText: { fontFamily: FONTS.monoBold, fontSize: 13 },
   qHeadTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 15 },
-  qHeadTopic: {
-    fontSize: 10,
-    fontFamily: FONTS.mono,
-    color: T.mutedSoft,
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-    marginTop: 2,
-  },
   fallbackBadge: {
     marginLeft: 'auto',
     paddingVertical: 4,
@@ -870,6 +1050,37 @@ const styles = StyleSheet.create({
   },
   optLetterText: { fontFamily: FONTS.monoBold, fontSize: 12.5 },
   optText: { flex: 1, fontSize: 14.5, color: T.ink, lineHeight: 21, paddingTop: 2 },
+  // Same image boxes as ObjectiveExamScreen — FIXED sizes so a load never reflows the page.
+  qImageWrap: {
+    marginBottom: 18,
+    borderRadius: 10,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  qImage: { width: '100%', height: 200 },
+  optThumbWrap: { marginLeft: 4 },
+  optThumb: { width: 46, height: 46, borderRadius: 8, backgroundColor: T.surfaceAlt },
+  msqHint: { fontSize: 12, color: T.muted, fontFamily: FONTS.sansMedium, marginBottom: 10 },
+  // Numeric (field_type 3) answer input — mirrors practice-tests ExamPhase.
+  numLabel: {
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    color: T.mutedSoft,
+    letterSpacing: 0.3,
+    marginBottom: 6,
+  },
+  numInput: {
+    height: 48,
+    borderWidth: 1.5,
+    borderRadius: 11,
+    paddingHorizontal: 14,
+    fontSize: 15,
+    fontFamily: FONTS.mono,
+    color: T.ink,
+    backgroundColor: T.surface,
+  },
   hintRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 18 },
   hintText: { fontSize: 11, color: T.mutedSoft, fontFamily: FONTS.mono },
   footer: {

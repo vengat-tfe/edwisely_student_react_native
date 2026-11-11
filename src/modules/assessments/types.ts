@@ -150,14 +150,24 @@ export interface AdaResultData {
 // correct. Rebuilt from what the engine served (difficulty = the target it aimed
 // at). Ported 1:1 from the prototype's abilityModel(). ──
 export interface AbilityMastery {
-  label: 'Unknown' | 'Beginning' | 'Developing' | 'Proficient' | 'Advanced';
+  // mastery_band labels + the newer mastery_level scale (Expert … Struggling, handoff §2.5).
+  label:
+    | 'Unknown'
+    | 'Beginning'
+    | 'Developing'
+    | 'Proficient'
+    | 'Advanced'
+    | 'Expert'
+    | 'Intermediate'
+    | 'Beginner'
+    | 'Struggling';
   tone: string; // resolved theme colour (not a CSS var)
 }
 export interface AbilityPathEntry {
   order: number;
   thetaValue: number; // difficulty the test aimed at (Easy −1 · Medium 0 · Hard +1)
   isCorrect: boolean;
-  state: 'correct' | 'wrong';
+  state: 'correct' | 'wrong' | 'skipped'; // skipped = unanswered (is_correct -1)
   timeSec: number;
   classSec: number; // class-average seconds for that difficulty
   h?: AdaResultEntry; // full question — only present in the mock model, not the real API
