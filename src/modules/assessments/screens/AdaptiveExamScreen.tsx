@@ -12,6 +12,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
@@ -530,8 +531,12 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     if (runner.advancing || runner.submitting) return;
     // Next POSTs at the frontier (submit → fetch next) AND when re-submitting a changed earlier
     // answer; a plain cached forward-move between served questions is offline-safe. Guard online only
-    // when it will actually hit the network. The shared "No internet" alert fires here.
-    if ((runner.atFrontier || runner.currentDirty) && !ensureOnline()) return;
+    // when it will actually hit the network with NO safety net. A frontier Next WITH a fallback
+    // available is allowed through even offline: the submit fails (silently, silentOffline) and the
+    // runner serves a local bank question — matching the webapp (web has no online guard at all).
+    // With no fallback left we still block + alert, so an offline student never ends the test early.
+    const guardFrontier = runner.atFrontier && !runner.hasFallback;
+    if ((guardFrontier || runner.currentDirty) && !ensureOnline()) return;
     void runner.goNext();
   };
 
@@ -692,52 +697,76 @@ export const AdaptiveExamScreen = (): JSX.Element => {
             <Text style={styles.msqHint}>Select all that apply</Text>
           ) : null}
 
-          <View style={{ gap: 10 }}>
-            {current.options.map((opt, k) => {
-              const on = runner.selected.includes(opt.id);
-              return (
-                <Touchable
-                  key={opt.id}
-                  accessibilityLabel={opt.name}
-                  onPress={() => runner.select(opt.id)}
-                  style={[
-                    styles.opt,
-                    {
-                      borderColor: on ? tone.solid : T.line,
-                      backgroundColor: on ? tone.soft : T.surface,
-                    },
-                  ]}
-                >
-                  <View
-                    style={[styles.optLetter, { backgroundColor: on ? tone.solid : T.surfaceAlt }]}
+          {current.fieldType === 3 ? (
+            <View>
+              <Text style={styles.numLabel}>YOUR ANSWER</Text>
+              <TextInput
+                value={runner.numericText}
+                onChangeText={runner.setNumeric}
+                placeholder="Type the numeric answer"
+                placeholderTextColor={T.mutedSoft}
+                // ⚠️ PLATFORM: iOS `numeric` pad has no minus / decimal — use numbers-and-punctuation
+                // there; Android `numeric` already offers both (mirrors practice-tests ExamPhase).
+                keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
+                maxLength={7}
+                style={[styles.numInput, { borderColor: runner.numericText ? tone.solid : T.line }]}
+              />
+            </View>
+          ) : (
+            <View style={{ gap: 10 }}>
+              {current.options.map((opt, k) => {
+                const on = runner.selected.includes(opt.id);
+                return (
+                  <Touchable
+                    key={opt.id}
+                    accessibilityLabel={opt.name}
+                    onPress={() => runner.select(opt.id)}
+                    style={[
+                      styles.opt,
+                      {
+                        borderColor: on ? tone.solid : T.line,
+                        backgroundColor: on ? tone.soft : T.surface,
+                      },
+                    ]}
                   >
-                    <Text
-                      style={[styles.optLetterText, { color: on ? inkOn(tone.solid) : T.muted }]}
+                    <View
+                      style={[
+                        styles.optLetter,
+                        { backgroundColor: on ? tone.solid : T.surfaceAlt },
+                      ]}
                     >
-                      {String.fromCharCode(65 + k)}
-                    </Text>
-                  </View>
-                  {isRichContent(opt.name) ? (
-                    <View style={{ flex: 1 }}>
-                      <RichText value={opt.name} />
+                      <Text
+                        style={[styles.optLetterText, { color: on ? inkOn(tone.solid) : T.muted }]}
+                      >
+                        {String.fromCharCode(65 + k)}
+                      </Text>
                     </View>
-                  ) : (
-                    <Text style={styles.optText}>{opt.name}</Text>
-                  )}
-                  {/* option image (to the right) — tap to view full-screen */}
-                  {opt.img ? (
-                    <Touchable
-                      accessibilityLabel="View option image"
-                      onPress={() => setViewer(opt.img ?? null)}
-                      style={styles.optThumbWrap}
-                    >
-                      <Image source={{ uri: opt.img }} style={styles.optThumb} resizeMode="cover" />
-                    </Touchable>
-                  ) : null}
-                </Touchable>
-              );
-            })}
-          </View>
+                    {isRichContent(opt.name) ? (
+                      <View style={{ flex: 1 }}>
+                        <RichText value={opt.name} />
+                      </View>
+                    ) : (
+                      <Text style={styles.optText}>{opt.name}</Text>
+                    )}
+                    {/* option image (to the right) — tap to view full-screen */}
+                    {opt.img ? (
+                      <Touchable
+                        accessibilityLabel="View option image"
+                        onPress={() => setViewer(opt.img ?? null)}
+                        style={styles.optThumbWrap}
+                      >
+                        <Image
+                          source={{ uri: opt.img }}
+                          style={styles.optThumb}
+                          resizeMode="cover"
+                        />
+                      </Touchable>
+                    ) : null}
+                  </Touchable>
+                );
+              })}
+            </View>
+          )}
 
           <View style={styles.hintRow}>
             <Icon.info size={13} color={T.mutedSoft} />
@@ -1044,6 +1073,24 @@ const styles = StyleSheet.create({
   optThumbWrap: { marginLeft: 4 },
   optThumb: { width: 46, height: 46, borderRadius: 8, backgroundColor: T.surfaceAlt },
   msqHint: { fontSize: 12, color: T.muted, fontFamily: FONTS.sansMedium, marginBottom: 10 },
+  // Numeric (field_type 3) answer input — mirrors practice-tests ExamPhase.
+  numLabel: {
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    color: T.mutedSoft,
+    letterSpacing: 0.3,
+    marginBottom: 6,
+  },
+  numInput: {
+    height: 48,
+    borderWidth: 1.5,
+    borderRadius: 11,
+    paddingHorizontal: 14,
+    fontSize: 15,
+    fontFamily: FONTS.mono,
+    color: T.ink,
+    backgroundColor: T.surface,
+  },
   hintRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 18 },
   hintText: { fontSize: 11, color: T.mutedSoft, fontFamily: FONTS.mono },
   footer: {

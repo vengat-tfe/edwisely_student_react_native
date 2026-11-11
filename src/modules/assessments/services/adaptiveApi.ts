@@ -287,7 +287,10 @@ export const adaptiveApi = {
       .then((res) => safeMap('init', () => mapInit(res))),
 
   /** 2 — submit the current answer (action_type 1 = Next) and fetch the next question. 4.5s
-   *  timeout → caller falls back to the local bank. `noMore` when the engine returns no questions. */
+   *  timeout → caller falls back to the local bank. `noMore` when the engine returns no questions.
+   *  `silentOffline`: an offline/transport failure must reach the runner's fallback catch (which
+   *  serves a local bank question, like the webapp) WITHOUT the shared "No internet" alert — the
+   *  fallback is the user-facing response here, not a popup. */
   submitQuestion: (testId: number, a: AdaptiveAnswer): Promise<AdaptiveAdvance> =>
     adaptive
       .post<AdaSubmitQDTO>(
@@ -297,7 +300,7 @@ export const adaptiveApi = {
           question_answers: [answerRow({ ...a, actionType: 1 })],
           total_timetaken: a.totalTimetaken,
         },
-        { timeout: 4500 },
+        { timeout: 4500, silentOffline: true },
       )
       .then((res) => {
         // Accept both the array shape and the singular { question, options } shape. For the singular
