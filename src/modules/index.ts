@@ -29,6 +29,7 @@ import mentoringModule from '@modules/mentoring';
 import outcomesModule from '@modules/outcomes';
 import personalityModule from '@modules/personality';
 import plannerModule from '@modules/planner';
+import playgroundModule from '@modules/playground';
 import practiceTestsModule from '@modules/practice-tests';
 import profileModule from '@modules/profile';
 import projectsModule from '@modules/projects';
@@ -53,6 +54,7 @@ export const ALL_MODULES: ModuleDefinition[] = [
   courseModule,
   courseRegistrationModule,
   gocodeModule,
+  playgroundModule,
   catchupModule,
   outcomesModule,
   assignmentModule,

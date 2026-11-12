@@ -443,6 +443,19 @@ export const buildCodeMirrorHtml = ({
       setLanguage(id) {
         view.dispatch({ effects: langComp.reconfigure(langOf(id)) });
       },
+      /** Put the caret on a 1-based line, select it and scroll it into view. Used by an error
+       *  report's "jump to line N" — out-of-range numbers clamp instead of throwing, because the
+       *  number comes from a compiler message about code that may since have changed. */
+      goToLine(n) {
+        const doc = view.state.doc;
+        const target = Math.min(Math.max(1, Number(n) || 1), doc.lines);
+        const line = doc.line(target);
+        view.dispatch({
+          selection: { anchor: line.from, head: line.to },
+          scrollIntoView: true,
+        });
+        view.focus();
+      },
       /** The device clipboard, read natively by RN (a page can't read it without a prompt) —
        *  what pasteGuard compares a typed run against. */
       setClipboard(text) {

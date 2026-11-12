@@ -54,6 +54,7 @@ const GROUPS: NavGroup[] = [
     icon: Icon.target,
     items: [
       { label: 'GoCode', icon: Icon.code, k: 'gocode' },
+      { label: 'Playground', icon: Icon.terminal, k: 'playground' },
       { label: 'Challenges', icon: Icon.flame, k: 'challenges' },
       { label: 'Quizzes & tests', icon: Icon.docs, k: 'quizzes' },
     ],

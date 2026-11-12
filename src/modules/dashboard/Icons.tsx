@@ -57,6 +57,22 @@ export const Icon = {
   flame: make('M12 3s5 4 5 9a5 5 0 01-10 0c0-2 1-3 1-3s0 2 2 2c0-3 2-5 2-8z'),
   zap: make('M13 2L4 14h7l-1 8 9-12h-7z'),
   code: make('M8 8l-4 4 4 4M16 8l4 4-4 4M13 5l-2 14'),
+  // Playground's mark, same path data as the playground module's own terminal icon.
+  terminal: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      <Rect
+        x={3}
+        y={4}
+        width={18}
+        height={16}
+        rx={2}
+        stroke={color}
+        strokeWidth={strokeWidth}
+        fill="none"
+      />
+      {stroke('M7 9l3 3-3 3M13 15h4', color, strokeWidth)}
+    </Svg>
+  ),
   logOut: make('M16 17l5-5-5-5M21 12H9M9 4H6a2 2 0 00-2 2v12a2 2 0 002 2h3'),
   chevronRight: make('M9 6l6 6-6 6'),
   arrowRight: make('M5 12h14M13 6l6 6-6 6'),

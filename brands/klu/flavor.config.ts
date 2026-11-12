@@ -31,6 +31,7 @@ export const flavorConfig = defineFlavor({
     'profile',
     'attendance',
     'gocode',
+    'playground',
     'catchup',
     'outcomes',
     'course',

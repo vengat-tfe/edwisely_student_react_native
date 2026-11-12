@@ -17,6 +17,7 @@ export type ModuleId =
   | 'personality'
   | 'profile'
   | 'gocode'
+  | 'playground'
   | 'catchup'
   | 'outcomes'
   | 'practice-tests'

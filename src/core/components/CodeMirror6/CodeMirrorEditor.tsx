@@ -46,6 +46,8 @@ export interface CodeMirrorEditorHandle {
   /** Splice text in at the caret and leave the caret after it. */
   insert: (text: string) => void;
   moveCaret: (dir: 'left' | 'right' | 'up' | 'down') => void;
+  /** Select a 1-based line and scroll to it (an error report's "jump to line N"). Clamps. */
+  goToLine: (line: number) => void;
   setLanguage: (language: CodeMirrorLanguage) => void;
   focus: () => void;
   blur: () => void;
@@ -171,6 +173,8 @@ export const CodeMirrorEditor = memo(
           run(`window.__cm && window.__cm.moveCaret(${JSON.stringify(dir)}); true;`),
         setLanguage: (lang) =>
           run(`window.__cm && window.__cm.setLanguage(${JSON.stringify(lang)}); true;`),
+        goToLine: (line) =>
+          run(`window.__cm && window.__cm.goToLine(${JSON.stringify(line)}); true;`),
         focus: () => run('window.__cm && window.__cm.focus(); true;'),
         blur: () => run('window.__cm && window.__cm.blur(); true;'),
       }),
