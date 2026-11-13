@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "kluai.collegestudent.edwisely.com",
-    "versionCode": 10,
-    "version": "2.2"
+    "versionCode": 11,
+    "version": "2.3"
   },
   "assets": {
     "icon": "./assets/icon.png",
