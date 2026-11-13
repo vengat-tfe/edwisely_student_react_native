@@ -14,10 +14,7 @@ import { EmptyState, Touchable } from '@core/components';
 import { selectAuthProfile } from '@modules/auth';
 
 import { CoursesListSkeleton, GradientBg, Icon } from '../components';
-import { SLListRow } from '../components/SLEntryCards';
 import { useCourses } from '../hooks/useCourseOverview';
-import { listSummary } from '../selflearn/engine';
-import { selfLearnApi } from '../services/selfLearnApi';
 import { COURSE_TONES, FONTS, serifBold, T } from '../theme';
 import type { CourseListItem, CourseStackParamList } from '../types';
 
@@ -89,14 +86,6 @@ const CourseCard = ({
           </Text>
         </View>
       </View>
-      {/* Self-learning status — read from the saved progress only (no per-card fetch). A
-          course with no topics has no path (its units are all empty), so no row. */}
-      {course.topicsCount > 0 ? (
-        <SLListRow
-          sl={listSummary(selfLearnApi.peekProgress(course.csmId), course.unitsCount)}
-          tone={tone}
-        />
-      ) : null}
     </Touchable>
   );
 };

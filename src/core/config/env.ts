@@ -38,6 +38,9 @@ export interface Env {
   /** Freshchat webchat widget ("Chat with us") — script src from the environment
    *  config, widget id from the brand flavor. Empty → the chat popup is hidden. */
   freshchat: { scriptSrc: string; widgetId: string };
+  /** Is Google ML Kit face detection linked into THIS binary? false only for FACE_PROCTOR=0
+   *  builds (iOS simulator). `@core/faceproctor` reads it to serve its no-op camera. */
+  faceProctorEnabled: boolean;
   isDev: boolean;
 }
 
@@ -53,6 +56,9 @@ export const env: Env = {
     scriptSrc: environment.freshchatScriptSrc,
     widgetId: flavorConfig.freshchat?.widgetId ?? '',
   },
+  // Absent (older binaries / tests) → true; only an explicit false from FACE_PROCTOR=0 disables it.
+  faceProctorEnabled:
+    (Constants.expoConfig?.extra?.faceProctorEnabled as boolean | undefined) ?? true,
   isDev,
 };
 

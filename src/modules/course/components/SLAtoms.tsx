@@ -1,6 +1,6 @@
 // Self-learning presentational atoms — transcribed 1:1 from the prototype's mobile
 // self-learning helpers (MK, M_CARD, M_TITLE, M_BODY, mBtn, mGhost, SLMStepIcon, SLMSheet).
-import { useEffect, useRef, type ComponentType, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import {
   Animated,
   Dimensions,
@@ -19,7 +19,7 @@ import Svg, { Path } from 'react-native-svg';
 import { Touchable } from '@core/components';
 
 import { Icon, type IconProps } from '../Icons';
-import { pctCol, pctSoft } from '../selflearn/engine';
+import { fmtClock, pctCol, pctSoft } from '../selflearn/flow';
 import { FONTS, inkOn, serifBold, ST, T, type Tone } from '../theme';
 
 // ───── Text + box styles (prototype MK / M_CARD / M_TITLE / M_BODY) ─────
@@ -183,16 +183,92 @@ export const SLChip = ({
   </View>
 );
 
-/** Attempt % chip: mono 10 / 700, padding 2/6, r5, colored against the pass marks. */
-export const PctChip = ({ pct }: { pct: number }): JSX.Element => (
-  <View style={[styles.pct, { backgroundColor: pctSoft(pct) }]}>
-    <Text style={[styles.pctText, { color: pctCol(pct) }]}>{pct}%</Text>
+/** Attempt % chip: mono 10 / 700, padding 2/6, r5, colored against the module's pass marks. */
+export const PctChip = ({
+  pct,
+  pass,
+  floor,
+}: {
+  pct: number;
+  pass: number;
+  floor: number;
+}): JSX.Element => (
+  <View style={[styles.pct, { backgroundColor: pctSoft(pct, pass, floor) }]}>
+    <Text style={[styles.pctText, { color: pctCol(pct, pass, floor) }]}>{Math.round(pct)}%</Text>
   </View>
 );
 
 // ───── Step state icon (prototype SLMStepIcon) ─────
 
 export type SLIconState = 'done' | 'fail' | 'stuck' | 'locked' | 'warn' | 'current' | 'todo';
+
+/** The attempt timer, in its own container so it stands out from the header (ISS_014). */
+export const SLTimerChip = ({ sec }: { sec: number }): JSX.Element => {
+  const low = sec <= 60;
+  return (
+    <View
+      style={[
+        chipStyles.timer,
+        low ? { backgroundColor: ST.dangerSoft, borderColor: `${ST.danger}55` } : null,
+      ]}
+    >
+      <Icon.clock size={13} color={low ? ST.danger : T.muted} />
+      <Text style={[chipStyles.timerText, low ? { color: ST.danger } : null]}>{fmtClock(sec)}</Text>
+    </View>
+  );
+};
+
+/** Live "time spent" — its own 1 s tick, so the screen around it (a PDF, a WebView) never
+ *  re-renders for it (ISS_002). */
+export const SLTimeSpent = ({ secs }: { secs: () => number }): JSX.Element => {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => tick((x) => x + 1), 1000);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <View style={chipStyles.timer}>
+      <Icon.clock size={13} color={T.muted} />
+      <Text style={chipStyles.timerText}>{fmtClock(secs())}</Text>
+    </View>
+  );
+};
+
+/** Shown while the device is offline; goes away by itself when the connection returns (ISS_040). */
+export const SLOfflineBanner = (): JSX.Element => (
+  <View style={chipStyles.offline} accessibilityRole="alert">
+    <Icon.info size={14} color={ST.warning} style={{ marginTop: 1 }} />
+    <Text style={chipStyles.offlineText}>
+      You’re offline. Your work is kept and sends when you’re back online.
+    </Text>
+  </View>
+);
+
+const chipStyles = StyleSheet.create({
+  timer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 30,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surfaceAlt,
+  },
+  timerText: { fontFamily: FONTS.monoBold, fontSize: 12.5, color: T.ink },
+  offline: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'flex-start',
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+    backgroundColor: ST.warningSoft,
+    borderBottomWidth: 1,
+    borderBottomColor: `${ST.warning}33`,
+  },
+  offlineText: { flex: 1, fontSize: 12, lineHeight: 17, fontFamily: FONTS.sans, color: T.ink },
+});
 
 export const SLStepIcon = ({
   state,

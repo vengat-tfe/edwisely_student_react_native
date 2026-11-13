@@ -84,9 +84,9 @@ import {
   useTrackCardProgress,
   useUnitStudyContent,
 } from '../hooks/useCourseOverview';
-import { useSelfLearn } from '../hooks/useSelfLearn';
+import { useSelfLearnSummary } from '../hooks/useSelfLearn';
 import { SLOverviewCard, SLStudyBanner } from '../components/SLEntryCards';
-import { summary, type SLSummary } from '../selflearn/engine';
+import type { SLSummary } from '../selflearn/types';
 import type {
   AdaptiveTopic,
   AnSwocItem,
@@ -329,16 +329,13 @@ export const CourseDetailScreen = (): JSX.Element => {
   }, [taskSearch]);
   const tasksQuery = useCourseTasks(csmId, profile?.semester, taskSearchDebounced);
   const trackCard = useTrackCardProgress();
-  // Self-learning entry cards (Overview + Study). Materials only load with the Study tab —
-  // the Overview keeps its single-call landing.
-  const selfLearn = useSelfLearn(ref, params.name, tab === 'study');
-  const slSummary = useMemo(
-    () =>
-      selfLearn.course?.units.length && selfLearn.state
-        ? summary(selfLearn.course, selfLearn.state)
-        : undefined,
-    [selfLearn.course, selfLearn.state],
-  );
+  // Self-learning entry cards (Overview + Study) from GET /pl/getPath?view=summary — shown only
+  // when the course has a published path with modules; hidden while loading or on error (web).
+  const selfLearnQ = useSelfLearnSummary(csmId);
+  const slSummary =
+    selfLearnQ.data?.has_path && (selfLearnQ.data.parts_total ?? 0) > 0
+      ? selfLearnQ.data
+      : undefined;
   const stackNav = useNavigation<NativeStackNavigationProp<CourseStackParamList>>();
   const openSelfLearn = useCallback(
     () =>
@@ -936,6 +933,8 @@ export const CourseDetailScreen = (): JSX.Element => {
               placeholder="Search tasks…"
               placeholderTextColor={T.mutedSoft}
               style={styles.taskSearchInput}
+              // QA: the Paste item showed but pasted nothing here — don't offer it (ISS_070).
+              contextMenuHidden
               returnKeyType="search"
             />
             {taskSearch ? (

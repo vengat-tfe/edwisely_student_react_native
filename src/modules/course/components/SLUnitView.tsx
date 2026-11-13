@@ -1,7 +1,7 @@
-// Self-learning UNIT page — a checklist of every step in the unit (Learn / Practice /
-// Catch-up / Assessment / Then), with the next step pinned to the bottom. 1:1 with the
-// prototype's unitView / row / group / unitCta. Also exports the shared top bar + footer
-// the step and course-end pages reuse.
+// Self-learning MODULE page — the rail as a checklist (Learn / Practice / Apply / Assessment
+// with its tries and catch-up rounds / Then), with the next step pinned to the bottom.
+// Prototype layout (unitView / row / group / unitCta), groups and copy from the web rail
+// (handoff §7). Also exports the shared top bar + footer the step and course-end pages reuse.
 import type { ReactNode } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { EdgeInsets } from 'react-native-safe-area-context';
@@ -10,24 +10,34 @@ import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
 import {
-  allCleared,
-  best,
-  budget,
-  defaultStep,
-  learnItems,
-  SL_DECISION_LABEL,
-  SL_KIND_LABEL,
-  SL_RULES,
+  blocksByRole,
+  catchupRounds,
+  catchupStepOf,
+  contentSub,
+  courseEndPart,
+  DECISION_LABEL,
+  defaultBlock,
+  fmtDur,
+  isDue,
+  isGraded,
+  isOpen,
+  isStuckish,
+  kindLabel,
+  learnDone,
+  moduleLabel,
+  partTitle,
+  pctRound,
+  questionsLabel,
+  ROLE_LABEL,
+  roleOf,
+  rulesOf,
+  statusOf,
+  triesUsed,
   unitMeta,
-} from '../selflearn/engine';
-import type {
-  SLCourse,
-  SLRemedKind,
-  SLState,
-  SLStep,
-  SLUnit,
-  SLUnitState,
-} from '../selflearn/types';
+  unitParts,
+  unitRulesOf,
+} from '../selflearn/flow';
+import type { SLBlock, SLPart, SLPath } from '../selflearn/types';
 import { FONTS, ST, T, type Tone } from '../theme';
 import {
   mBody,
@@ -40,10 +50,19 @@ import {
   type SLIconState,
 } from './SLAtoms';
 
-export const SL_REMED_LABEL: Record<SLRemedKind, string> = {
-  read: 'Read',
-  watch: 'Watch',
-  practice: 'Practice',
+// ───── Step addressing inside a module ─────
+
+export type SLStepRef =
+  | { kind: 'block'; blockId: number }
+  | { kind: 'result'; attemptId: number; from?: 'stuck' }
+  | { kind: 'stuck' }
+  | { kind: 'cleared' };
+
+/** Where a module opens when no step is chosen (§7.3). */
+export const defaultStepOf = (part: SLPart): SLStepRef => {
+  const b = defaultBlock(part);
+  if (b) return { kind: 'block', blockId: b.id };
+  return statusOf(part) === 'cleared' ? { kind: 'cleared' } : { kind: 'stuck' };
 };
 
 // ───── Shared chrome: top bar + pinned footer ─────
@@ -137,7 +156,7 @@ export const SLRow = ({
         </Text>
         {sub ? <Text style={styles.rowSub}>{sub}</Text> : null}
       </View>
-      {!disabled ? <Icon.chevronRight size={15} color={T.mutedSoft} /> : null}
+      {!disabled && onPress ? <Icon.chevronRight size={15} color={T.mutedSoft} /> : null}
     </Touchable>
   );
 };
@@ -163,7 +182,7 @@ export const SLGroup = ({
   </View>
 );
 
-// ───── The unit's pinned next action (prototype unitCta) ─────
+// ───── The module's pinned next action (prototype unitCta) ─────
 
 export interface SLCta {
   label: string;
@@ -172,120 +191,158 @@ export interface SLCta {
 }
 
 export interface UnitNavProps {
-  course: SLCourse;
-  state: SLState;
+  path: SLPath;
   tone: Tone;
-  openStep: (ui: number, step: SLStep) => void;
-  goUnit: (ui: number) => void;
+  /** Open a step of a module (null = the module's default step). */
+  openStep: (partId: number, step: SLStepRef | null) => void;
+  goPart: (partId: number) => void;
   goPath: () => void;
-  goFinal: (step?: SLStep) => void;
+  goFinal: () => void;
 }
 
-export const unitCta = (p: UnitNavProps, ui: number): SLCta => {
-  const { course: cu, state: S, tone } = p;
-  const cuu = cu.units[ui] as SLUnit;
-  const u = S.units[ui] as SLUnitState;
-  const st = defaultStep(cuu, u);
-  const items = learnItems(cuu);
-  const nextU = cu.units[ui + 1];
-  const nextS = S.units[ui + 1];
-  if (st === 'locked')
-    return { label: `Go to Unit ${ui}`, col: tone.solid, act: () => p.goUnit(ui - 1) };
-  if (st.startsWith('learn:')) {
-    const it = items.find((x) => `learn:${x.id}` === st);
-    const any = items.some((x) => u.learned[x.id]);
-    return {
-      label: any ? `Continue · ${it?.title ?? ''}` : `Start with ${it?.title ?? ''}`,
-      col: tone.solid,
-      act: () => p.openStep(ui, st),
-    };
+export const unitCta = (p: UnitNavProps, part: SLPart): SLCta => {
+  const { path, tone } = p;
+  const s = statusOf(part);
+  const units = unitParts(path);
+  const i = units.findIndex((u) => u.id === part.id);
+  const prev = units[i - 1];
+  const next = units[i + 1];
+  if (s === 'locked' && prev)
+    return { label: `Go to Module ${prev.unit_no}`, col: tone.solid, act: () => p.goPart(prev.id) };
+  const step = defaultStepOf(part);
+  const open = (): void => p.openStep(part.id, step);
+  if (step.kind === 'block') {
+    const b = part.blocks.find((x) => x.id === step.blockId);
+    const role = b ? roleOf(b) : 'learn';
+    if (s === 'evaluating') return { label: 'View status', col: ST.warning, act: open };
+    if (role === 'learn') {
+      const [done] = learnDone(part);
+      return {
+        label: done ? `Continue · ${b?.title ?? ''}` : `Start with ${b?.title ?? ''}`,
+        col: tone.solid,
+        act: open,
+      };
+    }
+    if (role === 'practice') return { label: 'Start the practice set', col: tone.solid, act: open };
+    if (role === 'assessment')
+      return { label: 'Take the module assessment', col: tone.solid, act: open };
+    if (role === 'retest') return { label: 'Start the focused retest', col: ST.warning, act: open };
+    if (role === 'catchup') {
+      const st = b ? catchupStepOf(part, b.id) : null;
+      return {
+        label: st ? `Continue catch-up · ${st.k} of ${st.n}` : 'Continue catch-up',
+        col: ST.warning,
+        act: open,
+      };
+    }
+    if (role === 'reassessment')
+      return { label: 'Take the reassessment', col: ST.warning, act: open };
+    return { label: 'Continue', col: tone.solid, act: open };
   }
-  if (st === 'practice')
-    return { label: 'Start the practice set', col: tone.solid, act: () => p.openStep(ui, st) };
-  if (st === 'assess')
-    return { label: 'Take the unit assessment', col: tone.solid, act: () => p.openStep(ui, st) };
-  if (st === 'retest')
-    return { label: 'Start the focused retest', col: ST.warning, act: () => p.openStep(ui, st) };
-  if (st.startsWith('remed:')) {
-    const k = Number(st.split(':')[1]);
-    return {
-      label: `Continue catch-up · ${k + 1} of ${u.remediation?.steps.length ?? 0}`,
-      col: ST.warning,
-      act: () => p.openStep(ui, st),
-    };
-  }
-  if (st === 'reassess')
-    return { label: 'Take the reassessment', col: ST.warning, act: () => p.openStep(ui, st) };
-  if (st === 'stuck')
-    return {
-      label: u.status === 'carried' ? 'See your options' : 'See what to try next',
-      col: ST.danger,
-      act: () => p.openStep(ui, st),
-    };
-  if (nextU && nextS && nextS.status !== 'locked')
+  if (step.kind === 'stuck') return { label: 'See what’s next', col: ST.danger, act: open };
+  if (next && statusOf(next) !== 'locked')
     return {
       label:
-        nextS.status === 'cleared'
-          ? `Unit ${nextU.no} · ${nextU.name}`
-          : `Continue to Unit ${nextU.no}`,
+        statusOf(next) === 'cleared' ? moduleLabel(next) : `Continue to Module ${next.unit_no}`,
       col: tone.solid,
-      act: () => p.goUnit(ui + 1),
+      act: () => p.goPart(next.id),
     };
-  if (!nextU && allCleared(S))
-    return { label: 'Course-end assessment', col: tone.solid, act: () => p.goFinal() };
+  if (!next && courseEndPart(path) && path.flow?.course_end?.status !== 'locked')
+    return { label: 'Course-end assessment', col: tone.solid, act: p.goFinal };
   return { label: 'Back to your path', col: tone.solid, act: p.goPath };
 };
 
-// ───── The unit page ─────
+// ───── The module page ─────
 
-export const UnitView = (p: UnitNavProps & { ui: number; insets: EdgeInsets }): JSX.Element => {
-  const { course: cu, state: S, tone, ui, insets } = p;
-  const N = cu.units.length;
-  const cuu = cu.units[ui] as SLUnit;
-  const u = S.units[ui] as SLUnitState;
-  const m = unitMeta(u, S.policy);
-  const items = learnItems(cuu);
-  const learned = items.filter((it) => u.learned[it.id]).length;
-  const locked = u.status === 'locked';
-  const st = defaultStep(cuu, u);
-  const tries = budget(u);
-  const nextU = cu.units[ui + 1];
-  const nextS = S.units[ui + 1];
-  const k = unitCta(p, ui);
+const blockState = (part: SLPart, b: SLBlock, current: number | null): SLIconState => {
+  if (!isOpen(b)) return 'locked';
+  if (b.progress.pending_evaluation || b.progress.evaluation_failed) return 'warn';
+  if (b.progress.completed) return 'done';
+  return b.id === current ? 'current' : 'todo';
+};
+
+/** The topics a catch-up practice covers — on its card, like the web (ISS_046). */
+const practiceTopics = (b: SLBlock): string =>
+  (b.catchup_practice?.topics ?? []).map((t) => t.name).join(', ');
+
+export const UnitView = (p: UnitNavProps & { partId: number; insets: EdgeInsets }): JSX.Element => {
+  const { path, tone, insets } = p;
+  const units = unitParts(path);
+  const N = units.length;
+  const part = units.find((u) => u.id === p.partId) ?? units[0];
+  if (!part) return <></>;
+  const rules = rulesOf(path);
+  const ur = unitRulesOf(path, part);
+  const s = statusOf(part);
+  const m = unitMeta(part, rules);
+  const flow = part.flow;
+  const current = flow?.current_block_id ?? null;
+  const learn = blocksByRole(part, 'learn');
+  const practice = blocksByRole(part, 'practice');
+  const apply = blocksByRole(part, 'apply');
+  const [learned] = learnDone(part);
+  const locked = s === 'locked';
+  const idx = units.findIndex((u) => u.id === part.id);
+  const nextU = units[idx + 1];
+  const used = triesUsed(part);
+  const k = unitCta(p, part);
+  const openBlock = (b: SLBlock): void => p.openStep(part.id, { kind: 'block', blockId: b.id });
+
+  const rowFor = (b: SLBlock, sub?: string): JSX.Element => (
+    <SLRow
+      key={b.id}
+      state={blockState(part, b, current)}
+      title={b.title}
+      sub={sub ?? contentSub(b)}
+      onPress={isOpen(b) ? () => openBlock(b) : undefined}
+      disabled={!isOpen(b)}
+      tone={tone}
+    />
+  );
 
   let body: ReactNode;
   if (locked) {
-    const prev = cu.units[ui - 1] as SLUnit;
+    const prev = units[idx - 1];
     body = (
       <>
         <View style={slStyles.card}>
           <SLStepIcon state="locked" tone={tone} size={40} />
-          <Text style={[mk(T.mutedSoft), { marginTop: 12 }]}>Unit {cuu.no} · locked</Text>
+          <Text style={[mk(T.mutedSoft), { marginTop: 12 }]}>Module {part.unit_no} · locked</Text>
           <Text style={[mTitle(20), { marginTop: 4, marginBottom: 6 }]}>
-            Opens when Unit {prev.no} · {prev.name} is cleared
+            {prev ? `Opens when ${moduleLabel(prev)} is cleared` : 'Not open yet'}
           </Text>
           <Text style={mBody()}>
-            Units open in order so each one builds on the last.{' '}
-            {S.policy === 'advance'
-              ? 'If a unit won’t clear after three attempts, your college lets you move on and come back to it.'
-              : 'Your college keeps the next unit closed until the one before it is cleared.'}
+            Modules open in order so each one builds on the last.{' '}
+            {rules.policy === 'advance'
+              ? `If a module won’t clear after ${ur.budget} attempts, your college lets you move on.`
+              : 'Your college keeps the next module closed until the one before it is cleared.'}
           </Text>
         </View>
-        <SLGroup label="What’s inside" right={`${items.length + 2} steps`}>
-          {items.map((it) => (
-            <SLRow key={it.id} state="locked" title={it.title} sub={it.sub} disabled tone={tone} />
+        <SLGroup label="What’s inside" right={`${learn.length + practice.length + 1} steps`}>
+          {learn.map((b) => (
+            <SLRow
+              key={b.id}
+              state="locked"
+              title={b.title}
+              sub={contentSub(b)}
+              disabled
+              tone={tone}
+            />
+          ))}
+          {practice.map((b) => (
+            <SLRow
+              key={b.id}
+              state="locked"
+              title="Practice set"
+              sub="Not marked"
+              disabled
+              tone={tone}
+            />
           ))}
           <SLRow
             state="locked"
-            title="Practice set"
-            sub="4 questions · not marked"
-            disabled
-            tone={tone}
-          />
-          <SLRow
-            state="locked"
-            title="Unit assessment"
-            sub={`6 questions · pass ${SL_RULES.pass}%`}
+            title="Module assessment"
+            sub="Opens with the module"
             disabled
             tone={tone}
           />
@@ -293,104 +350,174 @@ export const UnitView = (p: UnitNavProps & { ui: number; insets: EdgeInsets }): 
       </>
     );
   } else {
-    const assessRows: ReactNode[] = u.attempts.map((a, k2) => (
-      <SLRow
-        key={`r${k2}`}
-        state={a.pct >= SL_RULES.pass ? 'done' : a.pct >= SL_RULES.retestFloor ? 'warn' : 'fail'}
-        title={`Attempt ${k2 + 1} · ${SL_KIND_LABEL[a.kind]}`}
-        sub={`${a.pct}% · ${SL_DECISION_LABEL[a.decision]}`}
-        onPress={() => p.openStep(ui, `result:${k2}`)}
-        tone={tone}
-      />
-    ));
-    if (u.next === 'assess')
+    // Assessment group: each decided try, with the catch-up round it led to right after it.
+    const rounds = catchupRounds(part);
+    const decided = flow?.attempts ?? [];
+    const decidedIds = new Set(decided.map((a) => a.attempt_id));
+    const timeOf = (attemptId: number): number =>
+      part.blocks.flatMap((b) => b.progress.attempts).find((a) => a.attempt_id === attemptId)
+        ?.time_spent_sec ?? 0;
+    const assessRows: ReactNode[] = [];
+    let round = 0;
+    decided.forEach((a, j) => {
       assessRows.push(
         <SLRow
-          key="assess"
-          state={st === 'assess' ? 'current' : 'todo'}
-          title="Unit assessment"
-          sub={`6 questions · pass ${SL_RULES.pass}%`}
-          onPress={() => p.openStep(ui, 'assess')}
+          key={`a${a.attempt_id}`}
+          state={a.pct >= ur.pass ? 'done' : a.pct >= ur.floor ? 'warn' : 'fail'}
+          title={`Attempt ${j + 1} · ${ROLE_LABEL[a.role] ?? 'Assessment'}`}
+          sub={`${pctRound(a.pct)}% · ${DECISION_LABEL[a.decision] ?? a.decision}${timeOf(a.attempt_id) ? ` · ${fmtDur(timeOf(a.attempt_id))}` : ''}`}
+          onPress={() => p.openStep(part.id, { kind: 'result', attemptId: a.attempt_id })}
           tone={tone}
         />,
       );
-    else if (u.next === 'retest')
+      if (a.decision === 'catchup') {
+        const steps = rounds[round] ?? [];
+        round += 1;
+        const shown = steps.some((b) => isOpen(b) || b.progress.completed);
+        if (steps.length && shown) {
+          const done = steps.filter((b) => b.progress.completed).length;
+          assessRows.push(
+            <View key={`r${round}`} style={styles.round}>
+              <View style={styles.roundHead}>
+                <Text style={mk(done === steps.length ? T.muted : ST.warning)}>
+                  Catch-up · round {round}
+                </Text>
+                <View style={{ flex: 1 }} />
+                <Text style={styles.groupRight}>
+                  {done}/{steps.length}
+                </Text>
+              </View>
+              {steps.map((b, x) =>
+                rowFor(
+                  b,
+                  `Step ${x + 1} of ${steps.length} · ${b.block_kind === 'assessment' ? `Practice${b.catchup_practice?.question_count ? ` · ${b.catchup_practice.question_count} questions` : ''}${practiceTopics(b) ? ` · ${practiceTopics(b)}` : ''}` : kindLabel(b)}${b.progress.time_spent_sec ? ` · ${fmtDur(b.progress.time_spent_sec)} spent` : ''}`,
+                ),
+              )}
+            </View>,
+          );
+        }
+      }
+    });
+    // Submitted but not decided yet (being evaluated).
+    part.blocks
+      .filter(isGraded)
+      .forEach((b) =>
+        b.progress.attempts
+          .filter((a) => a.status === 'submitted' && !decidedIds.has(a.attempt_id))
+          .forEach((a) =>
+            assessRows.push(
+              <SLRow
+                key={`u${a.attempt_id}`}
+                state="warn"
+                title={`Attempt ${decided.length + 1} · ${ROLE_LABEL[roleOf(b)] ?? 'Assessment'}`}
+                sub={
+                  b.progress.evaluation_failed
+                    ? 'Submitted · evaluating, taking longer'
+                    : 'Submitted · evaluating'
+                }
+                onPress={() => p.openStep(part.id, { kind: 'result', attemptId: a.attempt_id })}
+                tone={tone}
+              />,
+            ),
+          ),
+      );
+    const cur = current ? part.blocks.find((b) => b.id === current) : undefined;
+    const assessment = part.blocks.find((b) => roleOf(b) === 'assessment');
+    if (s === 'cleared')
+      assessRows.push(
+        <SLRow
+          key="cleared"
+          state="done"
+          title="Module cleared"
+          sub={`Best ${pctRound(flow?.best_pct)}%`}
+          onPress={() => p.openStep(part.id, { kind: 'cleared' })}
+          tone={tone}
+        />,
+      );
+    else if (s === 'retest_due' && cur)
       assessRows.push(
         <SLRow
           key="retest"
           state="warn"
-          title={`Focused retest · ${u.weak.join(', ')}`}
-          sub={`4 questions · attempt ${u.attempts.length + 1} of ${tries}`}
-          onPress={() => p.openStep(ui, 'retest')}
+          title="Focused retest"
+          sub={`Attempt ${used + 1} of ${ur.budget}`}
+          onPress={() => openBlock(cur)}
           tone={tone}
         />,
       );
-    else if (u.next === 'remediation')
+    else if (s === 'catchup')
       assessRows.push(
         <SLRow
           key="reassess"
           state="locked"
           title="Reassessment"
-          sub="Opens after the catch-up"
+          sub="After the catch-up"
           disabled
           tone={tone}
         />,
       );
-    else if (u.next === 'reassess')
+    else if (s === 'reassess_due' && cur)
       assessRows.push(
         <SLRow
           key="reassess"
           state="warn"
           title="Reassessment"
-          sub={`New questions · attempt ${u.attempts.length + 1} of ${tries}`}
-          onPress={() => p.openStep(ui, 'reassess')}
+          sub={`Attempt ${used + 1} of ${ur.budget}`}
+          onPress={() => openBlock(cur)}
           tone={tone}
         />,
       );
-    else if (u.next === 'stuck')
+    else if (isStuckish(s) || s === 'carried') {
+      const title =
+        s === 'carried'
+          ? 'Moved on · not cleared'
+          : s === 'blocked'
+            ? 'Blocked · needs review'
+            : s === 'review_requested'
+              ? rules.policy === 'block'
+                ? 'Blocked · review requested'
+                : 'Review requested'
+              : 'Stuck · no attempts left';
       assessRows.push(
         <SLRow
           key="stuck"
           state="stuck"
-          title={
-            u.status === 'carried'
-              ? 'Moved on · not cleared'
-              : S.policy === 'block'
-                ? u.request === 'pending'
-                  ? 'Blocked · review requested'
-                  : 'Blocked · needs review'
-                : 'Stuck · what to try next'
-          }
-          sub={`${u.attempts.length} attempts`}
-          onPress={() => p.openStep(ui, 'stuck')}
+          title={title}
+          sub={`${flow?.attempts_used ?? 0} attempts`}
+          onPress={() => p.openStep(part.id, defaultStepOf(part))}
           tone={tone}
         />,
       );
-    if (u.status === 'cleared')
+    } else if (decided.length === 0 && assessment && s !== 'evaluating')
       assessRows.push(
         <SLRow
-          key="cleared"
-          state="done"
-          title="Unit cleared"
-          sub={`Best ${best(u)}%`}
-          onPress={() => p.openStep(ui, 'cleared')}
+          key="assess"
+          state={isDue(part, assessment) && current === assessment.id ? 'current' : 'todo'}
+          title="Module assessment"
+          sub={`${questionsLabel(assessment)} questions · pass ${ur.pass}%`}
+          onPress={() => openBlock(assessment)}
           tone={tone}
         />,
       );
-    const rem = u.remediation;
-    const remedAll = !!rem && rem.steps.every((s) => s.done);
-    const isActive = m.k === 'active';
-    const segs: [number, string][] = [
+
+    // Moves with every try: 1/3 and 2/3 tries must not look the same (ISS_029).
+    const testFrac = s === 'cleared' ? 1 : ur.budget ? Math.min(1, used / ur.budget) : 0;
+    const segs: [number, string, number][] = [
       [
-        items.length ? learned / items.length : 0,
-        learned === items.length ? ST.success : tone.solid,
+        learn.length ? learned / learn.length : 0,
+        learned === learn.length ? ST.success : tone.solid,
+        2,
       ],
-      [u.practiced ? 1 : 0, ST.success],
-      [
-        u.status === 'cleared' ? 1 : u.attempts.length ? 0.5 : 0,
-        u.status === 'cleared' ? ST.success : m.fg,
-      ],
+      ...(practice.length
+        ? ([[practice.every((b) => b.progress.completed) ? 1 : 0, ST.success, 1]] as [
+            number,
+            string,
+            number,
+          ][])
+        : []),
+      [testFrac, s === 'cleared' ? ST.success : m.fg, 1],
     ];
+    const isActive = m.k === 'active';
     body = (
       <>
         <View
@@ -406,12 +533,12 @@ export const UnitView = (p: UnitNavProps & { ui: number; insets: EdgeInsets }): 
             <SLChip label={m.label} fg={m.fg} bg={isActive ? m.bg : T.surface} />
             <View style={{ flex: 1 }} />
             <Text style={styles.tries}>
-              {u.attempts.length}/{tries} tries
+              {used}/{ur.budget} tries
             </Text>
           </View>
           <View style={styles.segs}>
-            {segs.map(([v, col], j) => (
-              <View key={j} style={[styles.seg, { flex: j === 0 ? 2 : 1 }]}>
+            {segs.map(([v, col, flex], j) => (
+              <View key={j} style={[styles.seg, { flex }]}>
                 <View
                   style={{
                     width: `${v * 100}%`,
@@ -425,78 +552,77 @@ export const UnitView = (p: UnitNavProps & { ui: number; insets: EdgeInsets }): 
           </View>
           <View style={styles.segLabels}>
             <Text style={[styles.segLabel, { flex: 2 }]}>
-              LEARN {learned}/{items.length}
+              LEARN {learned}/{learn.length}
             </Text>
-            <Text style={[styles.segLabel, { flex: 1 }]}>PRACTICE</Text>
+            {practice.length ? <Text style={[styles.segLabel, { flex: 1 }]}>PRACTICE</Text> : null}
             <Text style={[styles.segLabel, { flex: 1 }]}>TEST</Text>
           </View>
         </View>
 
-        <SLGroup label="Learn" right={`${learned}/${items.length}`}>
-          {items.map((it) => (
-            <SLRow
-              key={it.id}
-              state={u.learned[it.id] ? 'done' : st === `learn:${it.id}` ? 'current' : 'todo'}
-              title={it.title}
-              sub={it.sub}
-              onPress={() => p.openStep(ui, `learn:${it.id}`)}
-              tone={tone}
-            />
-          ))}
-        </SLGroup>
-
-        <SLGroup label="Practice" right="not marked">
-          <SLRow
-            state={u.practiced ? 'done' : st === 'practice' ? 'current' : 'todo'}
-            title="Practice set"
-            sub="4 questions · instant feedback"
-            onPress={() => p.openStep(ui, 'practice')}
-            tone={tone}
-          />
-        </SLGroup>
-
-        {rem ? (
-          <SLGroup
-            label="Catch-up"
-            right={`${rem.steps.filter((s) => s.done).length}/${rem.steps.length}`}
-            accent={remedAll ? null : ST.warning}
-          >
-            {rem.steps.map((s, j) => (
-              <SLRow
-                key={`rm${j}`}
-                state={s.done ? 'done' : st === `remed:${j}` ? 'warn' : 'todo'}
-                title={s.title}
-                sub={`${SL_REMED_LABEL[s.kind]} · ${s.mins} min`}
-                onPress={() => p.openStep(ui, `remed:${j}`)}
-                tone={tone}
-              />
-            ))}
+        {learn.length ? (
+          <SLGroup label="Learn" right={`${learned}/${learn.length}`}>
+            {learn.map((b) => rowFor(b))}
           </SLGroup>
         ) : null}
 
-        <SLGroup label="Assessment" right={`${SL_RULES.pass}% clears`}>
+        {practice.length ? (
+          <SLGroup label="Practice" right="not marked">
+            {practice.map((b) =>
+              rowFor(
+                b,
+                `${b.assessment?.question_count ? `${b.assessment.question_count} questions · ` : ''}not marked`,
+              ),
+            )}
+          </SLGroup>
+        ) : null}
+
+        {apply.length ? (
+          <SLGroup label="Apply">
+            {apply.map((b) => rowFor(b, `${kindLabel(b)} · optional`))}
+          </SLGroup>
+        ) : null}
+
+        <SLGroup label="Assessment" right={`${used}/${ur.budget} tries`}>
           {assessRows}
         </SLGroup>
 
         <SLGroup label="Then">
-          {nextU && nextS ? (
+          {nextU ? (
             <SLRow
               state={
-                nextS.status === 'locked' ? 'locked' : nextS.status === 'cleared' ? 'done' : 'todo'
+                statusOf(nextU) === 'locked'
+                  ? 'locked'
+                  : statusOf(nextU) === 'cleared'
+                    ? 'done'
+                    : 'todo'
               }
-              title={`Unit ${nextU.no} · ${nextU.name}`}
-              sub={nextS.status === 'locked' ? 'Opens when this unit clears' : 'Open'}
-              onPress={() => p.goUnit(ui + 1)}
+              title={moduleLabel(nextU)}
+              sub={statusOf(nextU) === 'locked' ? 'Opens when this module clears' : 'Open'}
+              onPress={() => p.goPart(nextU.id)}
+              tone={tone}
+            />
+          ) : courseEndPart(path) ? (
+            <SLRow
+              state={
+                path.flow?.course_end?.status === 'passed'
+                  ? 'done'
+                  : path.flow?.course_end?.status === 'locked'
+                    ? 'locked'
+                    : 'todo'
+              }
+              title="Course-end assessment"
+              sub={
+                path.flow?.course_end?.status === 'passed'
+                  ? 'Passed'
+                  : path.flow?.course_end?.status === 'locked'
+                    ? 'After all modules clear'
+                    : 'Open'
+              }
+              onPress={p.goFinal}
               tone={tone}
             />
           ) : (
-            <SLRow
-              state={allCleared(S) ? (S.final.passed ? 'done' : 'todo') : 'locked'}
-              title="Course-end assessment"
-              sub={allCleared(S) ? (S.final.passed ? 'Passed' : 'Open') : 'After all units clear'}
-              onPress={() => p.goFinal()}
-              tone={tone}
-            />
+            <SLRow state="todo" title="Back to your path" onPress={p.goPath} tone={tone} />
           )}
         </SLGroup>
       </>
@@ -506,8 +632,9 @@ export const UnitView = (p: UnitNavProps & { ui: number; insets: EdgeInsets }): 
   return (
     <>
       <SLTopBar
-        kicker={`Unit ${cuu.no} of ${N}`}
-        title={cuu.name}
+        // A part titled just "Module 1" would say it twice (ISS_001).
+        kicker={`${partTitle(part) ? `Module ${part.unit_no} of ${N}` : `${part.unit_no} of ${N}`}${part.progress.time_spent_sec >= 60 ? ` · ${fmtDur(part.progress.time_spent_sec)} spent` : ''}`}
+        title={partTitle(part) || `Module ${part.unit_no}`}
         onBack={p.goPath}
         topInset={insets.top}
       />
@@ -589,6 +716,24 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
   },
   groupRight: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft },
+  // a catch-up round framed inside the Assessment group (web "Catch-up · round k" box)
+  round: {
+    marginHorizontal: 10,
+    marginVertical: 6,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: T.surface,
+  },
+  roundHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingTop: 9,
+    paddingHorizontal: 12,
+    paddingBottom: 7,
+  },
   // status card
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   tries: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },

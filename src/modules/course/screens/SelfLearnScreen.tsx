@@ -1,743 +1,562 @@
-// Self-learning mode for one course. Port of the prototype's SelfLearnMobile: the flow is
-// path → unit checklist → one full-screen player per step, with one primary action pinned
-// to the bottom of every screen. Views inside the flow are local state (not stack screens),
-// exactly like the prototype, so the whole path stays one route on the course stack.
-//
-// Views: path (PathView) → unit checklist (UnitView) → step pages (StepView: assessment intro,
-// result, stuck, cleared) and the course-end pages (FinalView). Players (decks, materials,
-// practice, catch-up steps, graded runs) open over them; the rules sheet and the __DEV__
-// prototype controls are sheets. Every rule lives in selflearn/engine — this file only routes
-// and persists.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+// Self-learning mode for one course. Port of the prototype's SelfLearnMobile, driven by the
+// Personalized Learning API (GET /pl/getPath and friends — MOBILE_HANDOFF_self_learning.md):
+// path → module checklist → step pages (assessment intro, result, stuck, cleared) and the
+// course-end pages; players (decks, readings/files, objective attempts) open over them.
+// Views are local state (not stack screens), exactly like the prototype, so the whole flow stays
+// one route on the course stack. The backend makes every decision; this file only routes.
+import { useCallback, useEffect, useState } from 'react';
 import { BackHandler, Platform, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SystemBars } from 'react-native-edge-to-edge';
 
-import { EmptyState, Loader, Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { EmptyState, Loader } from '@core/components';
+import { showAlert, showConfirm, showToast, withLoader } from '@core/utils';
 
-import { Icon } from '../Icons';
-import { Avatar, MaterialViewer } from '../components';
-import { SLDeckPlayer, type SLAssistKind } from '../components/SLDeckPlayer';
+import { SLDeckPlayer } from '../components/SLDeckPlayer';
 import { SLMaterialPlayer } from '../components/SLMaterialPlayer';
+import { SLCaseStudyPlayer } from '../components/SLCaseStudyPlayer';
+import { SLCodingPlayer } from '../components/SLCodingPlayer';
+import { SLCuriosityPlayer } from '../components/SLCuriosityPlayer';
 import { SLQuizPlayer } from '../components/SLQuizPlayer';
-import { mk, SLSheet } from '../components/SLAtoms';
-import { facultyInitials, PathView } from '../components/SLPathView';
+import { SLVideoPlayer } from '../components/SLVideoPlayer';
+import { SLWrittenPlayer } from '../components/SLWrittenPlayer';
+import { SLSheet } from '../components/SLAtoms';
+import { PathView } from '../components/SLPathView';
 import { FinalView, type FinalActions } from '../components/SLFinalView';
 import { StepView, type StepActions } from '../components/SLStepView';
-import { SLTopBar, UnitView } from '../components/SLUnitView';
-import { useUnitStudyContent } from '../hooks/useCourseOverview';
-import { useSelfLearn } from '../hooks/useSelfLearn';
+import { defaultStepOf, SLTopBar, UnitView, type SLStepRef } from '../components/SLUnitView';
+import { selfLearnKeys, useSelfLearnPath, useSLFlowActions } from '../hooks/useSelfLearn';
+import { courseKeys } from '../hooks/useCourseOverview';
 import {
-  budget,
-  defaultStep,
-  doSuggestion as slDoSuggestion,
-  facultyGrant as slFacultyGrant,
-  finalOnceMore as slFinalOnceMore,
-  moveOn as slMoveOn,
-  requestReview as slRequestReview,
-  tryOnceMore as slTryOnceMore,
-  finalBudget,
-  finalQuestions,
-  isPlayerStep,
-  learnItems,
-  markLearned,
-  markPracticed,
-  questionsFor,
-  remedDone,
-  remedQuestions,
-  retryCarried,
-  setPolicy,
-  SL_KIND_LABEL,
-  SL_RULES,
-  stepIndex,
-  submitFinal,
-  submitUnit,
-  topicPct,
-} from '../selflearn/engine';
-import { scenarioState, SL_SCENARIOS } from '../selflearn/scenarios';
-import type {
-  SLAttemptKind,
-  SLMaterialRef,
-  SLPolicy,
-  SLQuestion,
-  SLScenarioKey,
-  SLState,
-  SLStep,
-  SLUnit,
-  SLUnitState,
-} from '../selflearn/types';
-import { SL_REMED_LABEL } from '../components/SLUnitView';
+  blocksByRole,
+  catchupStepOf,
+  courseEndPartId,
+  facOf,
+  findBlock,
+  isGraded,
+  kindLabel,
+  moduleLabel,
+  nextAfterContent,
+  policyLine,
+  ROLE_LABEL,
+  roleOf,
+  rulesOf,
+  slJoin,
+  triesUsed,
+  unitParts,
+  unitRulesOf,
+} from '../selflearn/flow';
+import type { SLFlaggedTopic, SLPath, SLReviewItem } from '../selflearn/types';
+import { slErrorMessage } from '../services/selfLearnApi';
 import { COURSE_TONES, FONTS, ORANGE, T, type Tone } from '../theme';
-import type { CourseStackParamList, SubjectRef } from '../types';
+import type { CourseStackParamList } from '../types';
 
-type View_ = 'path' | 'unit' | 'step' | 'final';
-interface Nav {
-  view: View_;
-  ui: number;
-  step: SLStep | null;
+type Nav =
+  | { view: 'path' }
+  | { view: 'unit'; partId: number }
+  | { view: 'step'; partId: number; step: SLStepRef }
+  | { view: 'final'; attemptId: number | null };
+
+/** A deck opened from the review list / course-end flagged topics ticks the topic when done. */
+interface Review {
+  partId: number;
+  topicId: number;
+  from: 'path' | 'final';
 }
-/** A full-screen player over the unit page. `back` = where it returns when done. */
-interface Play {
-  ui: number;
-  step: SLStep;
-  back: 'path' | 'final' | null;
-}
-/** A graded run in progress — `final` is the course-end assessment. */
-interface Quiz {
-  ui: number;
-  kind: SLAttemptKind;
-}
-type Answers = Record<number, number>;
+type Play =
+  | {
+      kind: 'content';
+      partId: number;
+      blockId: number;
+      review?: Review;
+      /** Opened from a result: closing / finishing goes back there (ISS_058). */
+      back?: Nav;
+    }
+  | { kind: 'attempt'; partId: number; blockId: number };
 
 export const SelfLearnScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<CourseStackParamList>>();
   const { params } = useRoute<RouteProp<CourseStackParamList, 'SelfLearn'>>();
-  const accountKey = params.accountIds.join(',');
-  const ref = useMemo<SubjectRef>(
-    () => ({ csmId: params.csmId, sectionId: params.sectionId, accountIds: params.accountIds }),
-    // accountKey (not the array) so a fresh-but-equal params array doesn't rebuild the ref.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [params.csmId, params.sectionId, accountKey],
-  );
+  const csmId = params.csmId;
   const tone: Tone = COURSE_TONES[(params.toneIndex ?? 0) % COURSE_TONES.length] ?? ORANGE;
-  // Card counts per unit, filled in as each unit's study content is fetched (the unit the
-  // student is looking at, below) — they label the learn rows "Study deck · N cards".
-  const [cardCounts, setCardCounts] = useState<Record<number, Record<string, number>>>({});
-  const {
-    course: cu,
-    state: S,
-    isPending,
-    isError,
-    refetch,
-    apply,
-  } = useSelfLearn(ref, params.name, true, cardCounts);
+  const pathQ = useSelfLearnPath(csmId);
+  const path = pathQ.data ?? null;
+  const flow = useSLFlowActions(csmId);
 
-  const [nav, setNav] = useState<Nav>({ view: 'path', ui: 0, step: null });
+  const [nav, setNav] = useState<Nav>({ view: 'path' });
   const [play, setPlay] = useState<Play | null>(null);
-  const [quiz, setQuiz] = useState<Quiz | null>(null);
-  const [sheet, setSheet] = useState<'rules' | 'demo' | null>(null);
-  // The stuck page's "Try a different explanation" video (placeholder player).
-  const [viewer, setViewer] = useState<SLMaterialRef | Omit<SLMaterialRef, 'id'> | null>(null);
+  const [rulesOpen, setRulesOpen] = useState(false);
 
-  // The unit in focus (its page, a step page, or a player over it) → fetch its study content.
-  // The deck player reads the same query, so opening a deck is instant once the unit is open.
-  const focusUi = play?.ui ?? (nav.view === 'unit' || nav.view === 'step' ? nav.ui : null);
-  const focusUnitId = focusUi != null ? (cu?.units[focusUi]?.unitId ?? null) : null;
-  const focusContent = useUnitStudyContent(ref, focusUnitId);
-  useEffect(() => {
-    const data = focusContent.data;
-    if (focusUnitId == null || !data) return;
-    const counts: Record<string, number> = {};
-    data.syllabuses?.forEach((syl) => {
-      counts[syl.syllabus_name] = (syl.topics ?? []).reduce(
-        (a, t) => a + (t.cards?.length ?? 0),
-        0,
-      );
-    });
-    setCardCounts((prev) =>
-      JSON.stringify(prev[focusUnitId]) === JSON.stringify(counts)
-        ? prev
-        : { ...prev, [focusUnitId]: counts },
-    );
-  }, [focusContent.data, focusUnitId]);
-
-  // ── navigation inside the flow (prototype goUnit / goPath / goFinal / openStep / go) ──
-  const goUnit = useCallback((ui: number) => {
-    setPlay(null);
-    setNav({ view: 'unit', ui, step: null });
-  }, []);
+  // ── navigation inside the flow ──
   const goPath = useCallback(() => {
     setPlay(null);
-    setNav({ view: 'path', ui: 0, step: null });
+    setNav({ view: 'path' });
   }, []);
-  const goFinal = useCallback(
-    (step?: SLStep) => {
+  const goFinal = useCallback((attemptId?: number | null) => {
+    setPlay(null);
+    setNav({ view: 'final', attemptId: attemptId ?? null });
+  }, []);
+  const goPart = useCallback(
+    (partId: number) => {
       setPlay(null);
-      setNav({ view: 'final', ui: Math.max(0, (cu?.units.length ?? 1) - 1), step: step ?? null });
+      if (path && courseEndPartId(path) === partId) setNav({ view: 'final', attemptId: null });
+      else setNav({ view: 'unit', partId });
     },
-    [cu],
-  );
-  const openStep = useCallback(
-    (ui: number, step: SLStep, back?: 'path' | 'final' | null) => {
-      if (!step || step === 'locked') return goUnit(ui);
-      if (isPlayerStep(step)) {
-        if (!back) setNav({ view: 'unit', ui, step: null });
-        setPlay({ ui, step, back: back ?? null });
-        return;
-      }
-      setPlay(null);
-      setNav({ view: 'step', ui, step });
-    },
-    [goUnit],
-  );
-  const go = useCallback(
-    (ui: number, step?: SLStep | null, back?: 'path' | 'final') => {
-      if (!cu || !S) return;
-      openStep(ui, step ?? defaultStep(cu.units[ui] as SLUnit, S.units[ui] as SLUnitState), back);
-    },
-    [cu, S, openStep],
+    [path],
   );
 
-  // ── Status-bar icons: light over the plum path hero, dark over the white pages. Set here
-  //    (like SubjectiveFlow) because the views are local state, not routes. Restores the
-  //    course route's default (dark) on leave.
-  // The deck player is plum too (catch-up "read" steps are decks).
+  /** Open a step of a module; null = its default step. Content opens its player over the
+   *  module page; everything else is a step page. */
+  const openStepIn = useCallback((p: SLPath, partId: number, step: SLStepRef | null) => {
+    if (courseEndPartId(p) === partId) {
+      setPlay(null);
+      setNav({ view: 'final', attemptId: step?.kind === 'result' ? step.attemptId : null });
+      return;
+    }
+    const part = p.parts.find((x) => x.id === partId);
+    if (!part) return;
+    const s = step ?? defaultStepOf(part);
+    if (s.kind === 'block') {
+      const b = part.blocks.find((x) => x.id === s.blockId);
+      if (b && b.block_kind === 'content' && b.state !== 'locked') {
+        setNav((n) => (n.view === 'unit' && n.partId === partId ? n : { view: 'unit', partId }));
+        setPlay({ kind: 'content', partId, blockId: b.id });
+        return;
+      }
+    }
+    setPlay(null);
+    setNav({ view: 'step', partId, step: s });
+  }, []);
+  const openStep = useCallback(
+    (partId: number, step: SLStepRef | null) => {
+      if (path) openStepIn(path, partId, step);
+    },
+    [path, openStepIn],
+  );
+
+  // Status-bar icons: light over the plum path hero and deck player, dark over the white pages.
   const deckOpen =
-    !!play &&
-    !quiz &&
-    (play.step.startsWith('learn:d') ||
-      (play.step.startsWith('remed:') &&
-        S?.units[play.ui]?.remediation?.steps[stepIndex(play.step)]?.kind === 'read'));
-  const plumTop = !quiz && ((nav.view === 'path' && !play) || deckOpen);
+    play?.kind === 'content' &&
+    !!path &&
+    findBlock(path, play.blockId)?.block.block_type === 'concept_deck';
+  const plumTop = (nav.view === 'path' && !play) || deckOpen;
   useEffect(() => {
     const apply = (): void => SystemBars.setStyle({ statusBar: plumTop ? 'light' : 'dark' });
     apply();
-    // The root navigator re-syncs the bar on every route change (and 'course' maps to dark),
-    // which lands AFTER this effect on the push — re-apply once the transition settles.
     return navigation.addListener('transitionEnd', apply);
   }, [plumTop, navigation]);
   useEffect(() => () => SystemBars.setStyle({ statusBar: 'dark' }), []);
+  // Leaving self-learning invalidates the course page's summary so it refetches (§5 caching), and
+  // the Study tab's deck read state — Learn deck reads are shared with it both ways (§20 #12).
+  const qc = useQueryClient();
+  useEffect(
+    () => () => {
+      void qc.invalidateQueries({ queryKey: selfLearnKeys.summary(csmId) });
+      void qc.invalidateQueries({ queryKey: [...courseKeys.all, 'study', csmId] });
+      void qc.invalidateQueries({ queryKey: [...courseKeys.all, 'unit', csmId] });
+      void qc.invalidateQueries({ queryKey: [...courseKeys.all, 'deck'] });
+    },
+    [qc, csmId],
+  );
 
   // ⚠️ PLATFORM: Android-only — hardware back steps back through the flow (sheet → player →
-  // step → unit → path) before leaving the screen. iOS has no hardware back, and this stack
-  // disables the edge swipe (gestureEnabled: false), so iOS navigates only via the on-screen
-  // back buttons, which follow the same order.
+  // step → module → path) before leaving the screen. iOS has no hardware back and this stack
+  // disables the edge swipe, so iOS uses the on-screen back buttons, which follow the same order.
   useFocusEffect(
     useCallback(() => {
       if (Platform.OS !== 'android') return undefined;
       const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-        // A graded run owns back itself (it asks before leaving). This handler re-subscribes
-        // when `quiz` changes, which puts it AFTER the player's — so step aside explicitly.
-        if (quiz) return false;
-        if (sheet) setSheet(null);
-        else if (viewer) setViewer(null);
+        if (play?.kind === 'attempt') return false; // the player owns back (it asks first)
+        if (rulesOpen) setRulesOpen(false);
         else if (play) setPlay(null);
-        else if (nav.view === 'step') goUnit(nav.ui);
+        else if (nav.view === 'step' && nav.step.kind === 'result' && nav.step.from === 'stuck')
+          setNav({ view: 'step', partId: nav.partId, step: { kind: 'stuck' } });
+        else if (nav.view === 'step') setNav({ view: 'unit', partId: nav.partId });
+        else if (nav.view === 'final' && nav.attemptId) setNav({ view: 'final', attemptId: null });
         else if (nav.view === 'unit' || nav.view === 'final') goPath();
         else return false;
         return true;
       });
       return () => sub.remove();
-    }, [sheet, quiz, viewer, play, nav, goUnit, goPath]),
+    }, [rulesOpen, play, nav, goPath]),
   );
 
-  if (isPending || isError || !cu || !S) {
-    return (
-      <View style={styles.root}>
-        <SLTopBar
-          kicker="Self-learning"
-          title={params.name}
-          onBack={() => navigation.goBack()}
-          topInset={insets.top}
-        />
-        {isError ? (
-          <EmptyState
-            title="Couldn’t load your path"
-            body="Check your connection and try again."
-            actionLabel="Retry"
-            onAction={refetch}
-          />
-        ) : (
-          <Loader label="Loading your path…" color={tone.solid} labelStyle={styles.loaderLabel} />
-        )}
-      </View>
+  const exit = (): void => navigation.goBack();
+
+  const shell = (body: JSX.Element): JSX.Element => (
+    <View style={styles.root}>
+      <SLTopBar
+        kicker="Self-learning mode"
+        title={params.name}
+        onBack={exit}
+        topInset={insets.top}
+      />
+      {body}
+    </View>
+  );
+
+  if (pathQ.isPending)
+    return shell(
+      <Loader label="Loading your path…" color={tone.solid} labelStyle={styles.loaderLabel} />,
     );
-  }
-
-  if (cu.units.length === 0) {
-    return (
-      <View style={styles.root}>
-        <SLTopBar
-          kicker="Self-learning"
-          title={params.name}
-          onBack={() => navigation.goBack()}
-          topInset={insets.top}
-        />
-        <EmptyState
-          title="Nothing to learn here yet"
-          body="This course has no units with study content yet. Check back once your faculty adds them."
-        />
-      </View>
+  if (pathQ.isError && !path)
+    return shell(
+      <EmptyState
+        title="Couldn’t load your path"
+        body={slErrorMessage(pathQ.error, 'Check your connection and try again.')}
+        actionLabel="Try again"
+        onAction={() => void pathQ.refetch()}
+      />,
     );
-  }
+  if (!path || path.parts.length === 0)
+    return shell(
+      <EmptyState
+        title="No self-learning path for this course yet"
+        body="When your faculty publishes a self-learning path for this course, its modules, study material and assessments will show up here."
+        actionLabel="Back to the course"
+        onAction={exit}
+      />,
+    );
+  if (!path.flow)
+    return shell(
+      <EmptyState
+        title="Open this path on the web"
+        body="This course’s self-learning path isn’t available in the app yet. You can take it in the web app."
+        actionLabel="Back to the course"
+        onAction={exit}
+      />,
+    );
 
-  const fac = cu.faculty;
-  const policyLine =
-    S.policy === 'block'
-      ? `you stay on that unit until it’s cleared or ${fac} reviews it`
-      : 'you can move on to the next unit; the one you left stays on your list as not cleared';
-  const rules: [string, string][] = [
-    ['Learn', 'Study decks and materials, then a practice set. Practice isn’t marked.'],
-    [`${SL_RULES.pass}%+`, 'The unit assessment clears the unit and opens the next one.'],
-    [
-      `${SL_RULES.retestFloor}–${SL_RULES.pass - 1}%`,
-      'Another assessment: a short retest on just the topics you missed.',
-    ],
-    [
-      `<${SL_RULES.retestFloor}%`,
-      'A catch-up built from your weak topics, then a reassessment with new questions.',
-    ],
-    [`${SL_RULES.maxAttempts} tries`, `Still not cleared? You get suggestions, and ${policyLine}.`],
-    ['End', `A course-end assessment across all units. ${SL_RULES.pass}% completes the course.`],
-  ];
+  const rules = rulesOf(path);
+  const fac = facOf(rules);
 
-  const unitNav = { course: cu, state: S, tone, openStep, goUnit, goPath, goFinal };
-  const reward = (msg: string): void => showToast(msg);
+  // ── after a step finishes ──
+  const refresh = async (): Promise<SLPath | null> => (await flow.refreshPath()) ?? path;
 
-  // ── state transitions (prototype markLearned / markPracticed / submit / remedDone …) ──
-  // Each computes the next state from the current one, persists it, then navigates off it.
-  const commit = (next: SLState): SLState => {
-    void apply(() => next);
-    return next;
-  };
-  const goFrom = (n: SLState, ui: number): void =>
-    openStep(ui, defaultStep(cu.units[ui] as SLUnit, n.units[ui] as SLUnitState));
-  const markLearnedAt = (ui: number, itemId: string): void => {
-    const back = play?.back;
-    const r = markLearned(cu, S, ui, itemId);
-    const n = commit(r.state);
-    if (back === 'final') {
-      goFinal();
-      if (r.reviewed) reward(`${r.reviewed} reviewed`);
-      return;
-    }
-    if (back === 'path') {
+  const onContentDone = async (
+    p: Extract<Play, { kind: 'content' }>,
+    wasDone: boolean,
+  ): Promise<void> => {
+    if (p.back) {
+      const back = p.back;
       setPlay(null);
-      if (r.reviewed) reward(`${r.reviewed} reviewed · off your list`);
+      void refresh();
+      setNav(back);
       return;
     }
-    goFrom(n, ui);
+    if (p.review) {
+      const rv = p.review;
+      try {
+        await withLoader('Saving…', () =>
+          flow.reviewDone.mutateAsync({ partId: rv.partId, topicId: rv.topicId }),
+        );
+        showToast('Reviewed · off your list');
+      } catch (e) {
+        showAlert(slErrorMessage(e));
+      }
+      if (rv.from === 'final') goFinal();
+      else goPath();
+      return;
+    }
+    const fresh = await refresh();
+    const part = fresh?.parts.find((x) => x.id === p.partId);
+    if (!fresh || !part) return goPath();
+    const next = nextAfterContent(part, p.blockId, wasDone);
+    if (next) openStepIn(fresh, part.id, { kind: 'block', blockId: next.id });
+    else openStepIn(fresh, part.id, null);
   };
-  const markPracticedAt = (ui: number): void => {
-    const n = commit(markPracticed(S, ui));
-    const u = n.units[ui] as SLUnitState;
-    openStep(ui, u.attempts.length ? defaultStep(cu.units[ui] as SLUnit, u) : 'assess');
-  };
-  const remedDoneAt = (ui: number, k: number): void => {
-    const r = remedDone(S, ui, k);
-    const n = commit(r.state);
-    if (r.reassessOpened) reward('Catch-up done. Reassessment is open.');
-    goFrom(n, ui);
-  };
-  const submitAt = (
-    ui: number,
-    kind: Exclude<SLAttemptKind, 'final'>,
-    qs: SLQuestion[],
-    ans: Answers,
-  ): void => {
-    const r = submitUnit(S, ui, kind, qs, ans);
-    commit(r.state);
-    setQuiz(null);
-    setPlay(null);
-    setNav({ view: 'step', ui, step: `result:${r.attemptIndex}` });
-    if (r.decision === 'cleared') reward(`Unit ${ui + 1} cleared! +50 XP`);
-  };
-  const submitFinalAt = (qs: SLQuestion[], ans: Answers): void => {
-    const r = submitFinal(S, qs, ans);
-    commit(r.state);
-    setQuiz(null);
-    goFinal(`result:${r.attemptIndex}`);
-    if (r.decision === 'passed') reward('Course complete! +200 XP');
-  };
-  // ⚠️ MOCK: no Sastra AI / doubts / notes integration yet — the assist chips confirm only.
-  const onAssist = (k: SLAssistKind): void =>
-    reward(
-      k === 'ai'
-        ? 'Sastra AI is opening a simpler explanation'
-        : k === 'doubt'
-          ? `Doubt sent to ${fac}`
-          : 'Note saved to this card',
-    );
 
-  // ── Players (overlays over the unit page) ──
+  const onSubmitted = (p: Extract<Play, { kind: 'attempt' }>, attemptId: number): void => {
+    setPlay(null);
+    void refresh();
+    if (courseEndPartId(path) === p.partId) setNav({ view: 'final', attemptId });
+    else setNav({ view: 'step', partId: p.partId, step: { kind: 'result', attemptId } });
+  };
+
+  const actions: StepActions = {
+    startAttempt: (partId, blockId) => setPlay({ kind: 'attempt', partId, blockId }),
+    moveOn: (partId) => {
+      const units = unitParts(path);
+      const i = units.findIndex((u) => u.id === partId);
+      const part = units[i];
+      const nextU = units[i + 1];
+      if (!part) return;
+      const weak = (part.flow?.weak_topics ?? []).map((t) => t.name);
+      const topics = weak.length ? slJoin(weak) : 'These topics';
+      const hasCe = courseEndPartId(path) != null;
+      showConfirm({
+        title: nextU ? `Move on to Module ${nextU.unit_no}?` : 'Close this module for now?',
+        message: `Module ${part.unit_no} stays on your path marked not cleared after ${part.flow?.attempts_used ?? 0} attempts. ${topics} go${weak.length === 1 ? 'es' : ''} on your review list${hasCe ? `, and the course-end assessment opens only once Module ${part.unit_no} is cleared` : ''}.`,
+        confirmText: 'Move on',
+        cancelText: 'Stay on this module',
+        onConfirm: () => {
+          void withLoader('Moving on…', () => flow.moveOn.mutateAsync(partId))
+            .then((fresh) => {
+              const nx = unitParts(fresh).find((u) => u.id === nextU?.id);
+              if (nx) {
+                setPlay(null);
+                setNav({ view: 'unit', partId: nx.id });
+                showToast(`Module ${nx.unit_no} is open`);
+              } else goPath();
+            })
+            .catch((e) => showAlert(slErrorMessage(e)));
+        },
+      });
+    },
+    requestReview: (partId) => {
+      void withLoader('Sending…', () => flow.requestReview.mutateAsync({ partId }))
+        .then(() => showToast(`Review request sent to ${fac}`))
+        .catch((e) => showAlert(slErrorMessage(e)));
+    },
+    refresh: () => void refresh(),
+    openDeck: (blockId) => {
+      const f = findBlock(path, blockId);
+      if (f) setPlay({ kind: 'content', partId: f.part.id, blockId, back: nav });
+    },
+  };
+
+  const finalActions: FinalActions = {
+    ...actions,
+    goPath,
+    goPart,
+    goFinal,
+    navOpen: openStep,
+    onExit: exit,
+    reviewTopic: (f: SLFlaggedTopic) => {
+      if (f.deck_block_id)
+        setPlay({
+          kind: 'content',
+          partId: f.part_id,
+          blockId: f.deck_block_id,
+          review: {
+            partId: courseEndPartId(path) ?? f.part_id,
+            topicId: f.topic_id,
+            from: 'final',
+          },
+        });
+    },
+    markTopic: (f: SLFlaggedTopic) => {
+      void withLoader('Saving…', () =>
+        flow.reviewDone.mutateAsync({
+          partId: courseEndPartId(path) ?? f.part_id,
+          topicId: f.topic_id,
+        }),
+      ).catch((e) => showAlert(slErrorMessage(e)));
+    },
+  };
+
+  const openReview = (r: SLReviewItem): void => {
+    if (r.deck_block_id)
+      setPlay({
+        kind: 'content',
+        partId: r.part_id,
+        blockId: r.deck_block_id,
+        review: { partId: r.part_id, topicId: r.topic_id, from: 'path' },
+      });
+  };
+  const markReviewed = (r: SLReviewItem): void => {
+    void withLoader('Saving…', () =>
+      flow.reviewDone.mutateAsync({ partId: r.part_id, topicId: r.topic_id }),
+    )
+      .then(() => showToast('Reviewed · off your list'))
+      .catch((e) => showAlert(slErrorMessage(e)));
+  };
+
+  // ── Players (overlays) ──
   const playerEl = (): JSX.Element | null => {
     if (!play) return null;
-    const { ui, step, back } = play;
-    const cuu = cu.units[ui];
-    const u = S.units[ui];
-    if (!cuu || !u) return null;
-    const close = (): void => setPlay(null);
-    const items = learnItems(cuu);
-    if (step.startsWith('learn:')) {
-      const it = items.find((x) => `learn:${x.id}` === step) ?? items[0];
-      if (!it) return null;
-      const idx = items.indexOf(it);
-      const lbl =
-        back === 'final' ? 'Done · back to course-end' : back === 'path' ? 'Done reviewing' : null;
-      const kicker = back
-        ? `Review · Unit ${cuu.no}`
-        : `Unit ${cuu.no} · learn · ${idx + 1} of ${items.length}`;
-      const done = !!u.learned[it.id];
-      const onDone = (): void => markLearnedAt(ui, it.id);
-      if (it.kind === 'deck' && it.topic)
-        return (
-          <SLDeckPlayer
-            key={step}
-            subjectRef={ref}
-            unitId={cuu.unitId}
-            topic={it.topic}
-            tone={tone}
-            insets={insets}
-            kicker={kicker}
-            done={done}
-            doneLabel={lbl}
-            fac={fac}
-            onDone={onDone}
-            onClose={close}
-            onAssist={onAssist}
-          />
-        );
-      const mat = it.material;
-      if (!mat) return null;
-      if (mat.raw)
-        return (
-          <MaterialViewer
-            key={step}
-            material={mat.raw}
-            tone={tone}
-            insets={insets}
-            onClose={close}
-            // Prototype: a material's button always reads Mark done / Next step (no review label).
-            sl={{ kicker: `${kicker} · ${mat.kind}`, done, onDone }}
-          />
-        );
+    const found = findBlock(path, play.blockId);
+    if (!found) return null;
+    const { part, block } = found;
+    const close = (): void => {
+      setPlay(null);
+      if (play.kind === 'content' && play.back) setNav(play.back);
+      void refresh();
+    };
+    if (play.kind === 'content') {
+      const role = roleOf(block);
+      // "Step k of n" within this round, the same count the module page shows (ISS_017).
+      const step = catchupStepOf(part, block.id);
+      const catchup = blocksByRole(part, 'catchup');
+      const isDeck = block.block_type === 'concept_deck';
+      const kicker = play.review
+        ? 'Review · study deck'
+        : role === 'catchup'
+          ? `Catch-up · step ${step?.k ?? catchup.findIndex((b) => b.id === block.id) + 1} of ${step?.n ?? catchup.length} · ${kindLabel(block)}`
+          : isDeck
+            ? `Learn · study deck${block.content?.card_count ? ` · ${block.content.card_count} cards` : ''}`
+            : `Learn · ${kindLabel(block)}`;
+      const focus = (part.flow?.catchup_topics ?? part.flow?.weak_topics ?? []).map((t) => t.name);
+      const note =
+        role === 'catchup' && focus.length
+          ? `Focus on what you missed: ${slJoin(focus)}. A reassessment with new questions follows.`
+          : null;
+      const doneLabel = play.review
+        ? play.review.from === 'final'
+          ? 'Done · back to the course-end assessment'
+          : 'Done reviewing'
+        : null;
+      const Player = isDeck ? SLDeckPlayer : SLMaterialPlayer;
       return (
-        <SLMaterialPlayer
-          key={step}
-          material={mat}
-          tone={tone}
-          insets={insets}
-          kicker={`${kicker} · ${mat.kind}`}
-          done={done}
-          onDone={onDone}
-          onClose={close}
-        />
-      );
-    }
-    if (step === 'practice')
-      return (
-        <SLQuizPlayer
-          key={`practice-${ui}`}
-          questions={questionsFor(cuu, u, 'practice')}
-          graded={false}
-          tone={tone}
-          insets={insets}
-          kicker={`Unit ${cuu.no} · practice · not marked`}
-          title="Practice set"
-          doneLabel={u.attempts.length ? 'Back to the unit' : 'Continue to the assessment'}
-          onDone={() => markPracticedAt(ui)}
-          onClose={close}
-        />
-      );
-    if (step.startsWith('remed:')) {
-      const k = stepIndex(step);
-      const steps = u.remediation?.steps ?? [];
-      const st = steps[k];
-      if (!st) return null;
-      // Why this step: the topic's score on the attempt that sent the student to catch-up.
-      const src = [...u.attempts].reverse().find((a) => a.decision === 'remediation');
-      const tp = src ? topicPct(src.byTopic[st.topic]) : null;
-      const why = `${st.topic}${tp != null ? ` was ${tp}% on your last check.` : '.'} This step covers only that.`;
-      const kicker = `Catch-up · step ${k + 1} of ${steps.length} · ${SL_REMED_LABEL[st.kind]}`;
-      const onDone = (): void => remedDoneAt(ui, k);
-      if (st.kind === 'read')
-        return (
-          <SLDeckPlayer
-            key={step}
-            subjectRef={ref}
-            unitId={cuu.unitId}
-            topic={st.topic}
-            tone={tone}
-            insets={insets}
-            kicker={kicker}
-            note={why}
-            done={st.done}
-            fac={fac}
-            onDone={onDone}
-            onClose={close}
-            onAssist={onAssist}
-          />
-        );
-      if (st.kind === 'practice')
-        return (
-          <SLQuizPlayer
-            key={step}
-            questions={remedQuestions(cuu, st.topic)}
-            graded={false}
-            tone={tone}
-            insets={insets}
-            kicker={kicker}
-            title={st.title}
-            note={why}
-            doneLabel={k === steps.length - 1 ? 'Finish catch-up' : 'Next step'}
-            onDone={onDone}
-            onClose={close}
-          />
-        );
-      // ⚠️ MOCK: "explained another way" videos don't exist yet — placeholder player.
-      return (
-        <SLMaterialPlayer
-          key={step}
-          material={{
-            title: st.title,
-            kind: 'Video',
-            mins: st.mins,
-            by: 'Sastra AI · alternate explanation',
-          }}
+        <Player
+          key={block.id}
+          blockId={block.id}
+          title={block.title}
           tone={tone}
           insets={insets}
           kicker={kicker}
-          note={why}
-          done={st.done}
-          onDone={onDone}
+          note={note}
+          doneLabel={doneLabel}
+          onDone={(wasDone) => void onContentDone(play, wasDone)}
           onClose={close}
         />
       );
     }
-    return null;
-  };
-
-  // ── Graded runs (assessment / retest / reassessment / course-end) ──
-  const quizEl = (): JSX.Element | null => {
-    if (!quiz) return null;
-    if (quiz.kind === 'final')
+    const graded = isGraded(block);
+    const role = roleOf(block);
+    const ce = courseEndPartId(path) === part.id;
+    const ur = unitRulesOf(path, part);
+    const budget = ce ? (path.flow?.course_end?.budget ?? rules.course_end_budget) : ur.budget;
+    const used = ce ? (path.flow?.course_end?.attempts_used ?? 0) : triesUsed(part);
+    const stepOf = role === 'catchup' ? catchupStepOf(part, block.id) : null;
+    const kicker = graded
+      ? `${ROLE_LABEL[role] ?? 'Assessment'} · attempt ${Math.min(used + 1, budget)} of ${budget}`
+      : role === 'catchup'
+        ? `Catch-up · practice${stepOf ? ` · step ${stepOf.k} of ${stepOf.n}` : ' · not marked'}`
+        : 'Practice · not marked';
+    const playerTitle = ce ? 'Course-end assessment' : moduleLabel(part);
+    const skipped = (): void => {
+      // `no_questions`: the practice already counts as done → its module's next step.
+      setPlay(null);
+      void refresh().then((fresh) => {
+        if (fresh) openStepIn(fresh, play.partId, null);
+      });
+    };
+    if (block.block_type === 'objective')
       return (
         <SLQuizPlayer
-          key={`final-${S.final.attempts.length}`}
-          questions={finalQuestions(cu, S)}
-          graded
+          key={`${block.id}`}
+          blockId={block.id}
+          graded={graded}
           tone={tone}
           insets={insets}
-          kicker={`Course-end · attempt ${S.final.attempts.length + 1} of ${finalBudget(S)}`}
-          title={`${cu.name} · whole course`}
-          onSubmit={submitFinalAt}
-          onClose={() => setQuiz(null)}
+          kicker={kicker}
+          title={playerTitle}
+          // No "Focus on what you missed" box inside the practice — the web shows it on the
+          // catch-up decks only (ISS_060); the practice's card and intro name its topics.
+          onSubmitted={(id) => onSubmitted(play, id)}
+          onClose={close}
+          onSkipped={skipped}
         />
       );
-    const { ui } = quiz;
-    const kind = quiz.kind;
-    const cuu = cu.units[ui];
-    const u = S.units[ui];
-    if (!cuu || !u) return null;
+    const Player =
+      block.block_type === 'coding'
+        ? SLCodingPlayer
+        : block.block_type === 'curiosity'
+          ? SLCuriosityPlayer
+          : block.block_type === 'subjective'
+            ? SLWrittenPlayer
+            : block.block_type === 'case_study'
+              ? SLCaseStudyPlayer
+              : SLVideoPlayer;
     return (
-      <SLQuizPlayer
-        key={`${kind}-${ui}-${u.attempts.length}`}
-        questions={questionsFor(cuu, u, kind)}
-        graded
+      <Player
+        key={`${block.id}`}
+        blockId={block.id}
+        graded={graded}
         tone={tone}
         insets={insets}
-        kicker={`${SL_KIND_LABEL[kind]} · attempt ${u.attempts.length + 1} of ${budget(u)}`}
-        title={kind === 'retest' ? `Retest · ${u.weak.join(', ')}` : `Unit ${cuu.no} · ${cuu.name}`}
-        onSubmit={(qs, ans) => submitAt(ui, kind, qs, ans)}
-        onClose={() => setQuiz(null)}
+        kicker={kicker}
+        title={playerTitle}
+        onSubmitted={(id) => onSubmitted(play, id)}
+        onClose={close}
+        onSkipped={skipped}
       />
     );
   };
-  const setScenario = (k: SLScenarioKey): void => {
-    void apply(() => scenarioState(cu, k, S.policy));
-    goPath();
-    setSheet(null);
-  };
-  const changePolicy = (pol: SLPolicy): void => {
-    void apply((s) => setPolicy(s, pol));
-  };
 
-  // ── stuck / review / course-end transitions (prototype tryOnceMore, moveOn, …) ──
-  const stepActions: StepActions = {
-    go: (ui, step) => go(ui, step),
-    startQuiz: (ui, kind) => setQuiz({ ui, kind }),
-    doSuggestion: (ui, g, topic) => {
-      // ⚠️ MOCK: suggestions are acknowledged locally; "Watch" opens the placeholder video.
-      if (g.open)
-        setViewer({
-          title: `${topic} — another way to see it`,
-          kind: 'Video',
-          mins: 9,
-          by: 'Sastra AI',
-        });
-      commit(slDoSuggestion(S, ui, g.k));
-      reward(g.msg);
-    },
-    tryOnceMore: (ui) => {
-      commit(slTryOnceMore(S, ui));
-      openStep(ui, 'reassess');
-      reward('One more attempt unlocked');
-    },
-    moveOn: (ui, fromFaculty) => {
-      commit(slMoveOn(S, ui, fromFaculty));
-      if (ui + 1 < cu.units.length) {
-        goUnit(ui + 1);
-        reward(`Unit ${ui + 2} is open`);
-      } else goPath();
-    },
-    requestReview: (ui) => {
-      commit(slRequestReview(S, ui));
-      reward(`Review request sent to ${fac}`);
-    },
-    facultyGrant: (ui) => {
-      commit(slFacultyGrant(S, ui));
-      openStep(ui, 'reassess');
-      reward(`${fac} gave you one more attempt`);
-    },
-    retryCarried: (ui) => {
-      commit(retryCarried(S, ui));
-      openStep(ui, 'reassess');
-    },
-  };
-  const finalActions: FinalActions = {
-    goPath,
-    goUnit,
-    goFinal,
-    reviewDeck: (ui, itemId) => openStep(ui, `learn:${itemId}`, 'final'),
-    startFinal: () => setQuiz({ ui: cu.units.length - 1, kind: 'final' }),
-    finalOnceMore: (fromFaculty) => {
-      commit(slFinalOnceMore(S, fromFaculty));
-      goFinal();
-      reward(fromFaculty ? `${fac} gave you one more attempt` : 'One more attempt unlocked');
-    },
-    requestReview: () => stepActions.requestReview(null),
-    doSuggestion: (g, topic) => stepActions.doSuggestion(null, g, topic),
-    onExit: () => navigation.goBack(),
-  };
+  const unitNav = { path, tone, openStep, goPart, goPath, goFinal: () => goFinal() };
+  const ruleRows: [string, string][] = [
+    ['Learn', 'Study decks and materials, then a practice set. Practice isn’t marked.'],
+    [`${rules.pass_pct}%+`, 'The module assessment clears the module and opens the next one.'],
+    [
+      `${rules.retest_floor}–${rules.pass_pct - 1}%`,
+      'Another assessment: a short retest on just the topics you missed.',
+    ],
+    [
+      `<${rules.retest_floor}%`,
+      'A catch-up built from your weak topics, then a reassessment with new questions.',
+    ],
+    [`${rules.unit_budget} tries`, `Still not cleared? No more attempts: ${policyLine(rules)}.`],
+    ...(courseEndPartId(path) != null
+      ? ([
+          [
+            'End',
+            `A course-end assessment across all modules. ${rules.pass_pct}% completes the course.`,
+          ],
+        ] as [string, string][])
+      : []),
+  ];
 
   return (
     <View style={styles.root}>
       {nav.view === 'path' ? (
         <PathView
-          course={cu}
-          state={S}
+          path={path}
+          courseName={params.name}
           tone={tone}
           code={params.code}
           insets={insets}
-          onExit={() => navigation.goBack()}
-          go={go}
-          openStep={openStep}
-          goUnit={goUnit}
-          goFinal={goFinal}
-          retryCarried={stepActions.retryCarried}
-          onRules={() => setSheet('rules')}
-          onAsk={() => showToast('Sastra AI is ready — ask anything about this course')}
-          onDemo={__DEV__ ? () => setSheet('demo') : undefined}
+          onExit={exit}
+          goPart={goPart}
+          openStep={(partId, blockId) =>
+            openStep(partId, blockId ? { kind: 'block', blockId } : null)
+          }
+          goFinal={() => goFinal()}
+          openReview={openReview}
+          markReviewed={markReviewed}
+          onRules={() => setRulesOpen(true)}
         />
       ) : nav.view === 'unit' ? (
-        <UnitView {...unitNav} ui={nav.ui} insets={insets} />
-      ) : nav.view === 'step' && nav.step ? (
-        <StepView {...unitNav} ui={nav.ui} step={nav.step} insets={insets} actions={stepActions} />
+        <UnitView {...unitNav} partId={nav.partId} insets={insets} />
+      ) : nav.view === 'step' ? (
+        <StepView
+          {...unitNav}
+          partId={nav.partId}
+          step={nav.step}
+          insets={insets}
+          actions={actions}
+        />
       ) : (
         <FinalView
-          course={cu}
-          state={S}
+          path={path}
+          courseName={params.name}
           tone={tone}
           insets={insets}
-          step={nav.step}
+          attemptId={nav.attemptId}
           actions={finalActions}
         />
       )}
 
       {playerEl()}
-      {quizEl()}
-      {viewer ? (
-        <SLMaterialPlayer
-          material={viewer}
-          tone={tone}
-          insets={insets}
-          kicker="Suggested · Sastra AI"
-          done={false}
-          doneLabel="Done"
-          onDone={() => setViewer(null)}
-          onClose={() => setViewer(null)}
-        />
-      ) : null}
 
-      {sheet === 'rules' ? (
+      {rulesOpen ? (
         <SLSheet
           title="How self-learning works"
           sub="Set by your college"
-          onClose={() => setSheet(null)}
+          onClose={() => setRulesOpen(false)}
           bottomInset={insets.bottom}
         >
-          {rules.map(([kk, v]) => (
+          {ruleRows.map(([kk, v]) => (
             <View key={kk} style={styles.ruleRow}>
               <Text style={styles.ruleKey}>{kk}</Text>
               <Text style={styles.ruleText}>{v}</Text>
             </View>
           ))}
-          <View style={styles.facRow}>
-            <Avatar initials={facultyInitials(fac)} size={32} />
-            <View>
-              <Text style={styles.facName}>{fac}</Text>
-              <Text style={styles.facRole}>Facilitator · doubts and reviews</Text>
-            </View>
-          </View>
-        </SLSheet>
-      ) : null}
-
-      {__DEV__ && sheet === 'demo' ? (
-        <SLSheet
-          title="Prototype controls"
-          sub="Jump to a state or switch the college rule"
-          onClose={() => setSheet(null)}
-          bottomInset={insets.bottom}
-        >
-          <Text style={[mk(T.muted), styles.demoHead]}>Jump to a state</Text>
-          {SL_SCENARIOS.map((s) => {
-            const on = S.scenario === s.k;
-            return (
-              <Touchable
-                key={s.k}
-                accessibilityLabel={s.label}
-                onPress={() => setScenario(s.k)}
-                style={[
-                  styles.demoOpt,
-                  {
-                    borderColor: on ? tone.solid : T.line,
-                    backgroundColor: on ? tone.soft : T.surface,
-                  },
-                ]}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.demoLabel}>{s.label}</Text>
-                  <Text style={styles.demoSub}>{s.sub}</Text>
-                </View>
-                {on ? <Icon.check size={14} color={tone.solid} /> : null}
-              </Touchable>
-            );
-          })}
-          <Text style={[mk(T.muted), styles.demoHead, { marginTop: 12 }]}>
-            When a unit won’t clear after {SL_RULES.maxAttempts} tries
-          </Text>
-          {(
-            [
-              ['advance', 'Move on with suggestions', 'Unit stays “not cleared”; next unit opens'],
-              ['block', 'Stay until cleared', 'Next unit waits for a pass or a facilitator review'],
-            ] as const
-          ).map(([k, l, d]) => {
-            const on = S.policy === k;
-            return (
-              <Touchable
-                key={k}
-                accessibilityLabel={l}
-                onPress={() => changePolicy(k)}
-                style={[
-                  styles.demoOpt,
-                  {
-                    borderColor: on ? tone.solid : T.line,
-                    backgroundColor: on ? tone.soft : T.surface,
-                  },
-                ]}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.demoLabel}>{l}</Text>
-                  <Text style={styles.demoSub}>{d}</Text>
-                </View>
-                {on ? <Icon.check size={14} color={tone.solid} /> : null}
-              </Touchable>
-            );
-          })}
         </SLSheet>
       ) : null}
     </View>
@@ -757,30 +576,4 @@ const styles = StyleSheet.create({
   },
   ruleKey: { width: 60, fontFamily: FONTS.monoBold, fontSize: 11, color: T.ink },
   ruleText: { flex: 1, fontSize: 12.5, fontFamily: FONTS.sans, color: T.muted, lineHeight: 19 },
-  facRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginTop: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 11,
-    backgroundColor: T.surfaceAlt,
-  },
-  facName: { fontSize: 12.5, fontFamily: FONTS.sansBold, color: T.ink },
-  facRole: { fontSize: 11, fontFamily: FONTS.sans, color: T.mutedSoft },
-  // __DEV__ prototype controls
-  demoHead: { marginTop: 10, marginBottom: 4 },
-  demoOpt: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 11,
-    marginBottom: 5,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  demoLabel: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.ink },
-  demoSub: { fontSize: 11, fontFamily: FONTS.sans, color: T.mutedSoft },
 });

@@ -1,13 +1,14 @@
-// Self-learning entry points on the existing course screens — 1:1 with the prototype:
-//   SLOverviewCard  → top of the course page's Overview tab
-//   SLStudyBanner   → top of the Study tab content
-//   SLListRow       → footer row on each CoursesList card (informational; the card opens the course)
+// Self-learning entry points on the course page, from GET /pl/getPath?view=summary (handoff §5):
+//   SLOverviewCard → top of the Overview tab (shown when has_path and parts_total > 0)
+//   SLStudyBanner  → top of the Study tab content
+// Copy follows the web's SelfLearningEntryCard.
 import { StyleSheet, Text, View } from 'react-native';
 
 import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
-import type { SLListSummary, SLSummary } from '../selflearn/engine';
+import { DEFAULT_RULES, NEXT_VERB, partTitle, statusMeta } from '../selflearn/flow';
+import type { SLSummary } from '../selflearn/types';
 import { FONTS, inkOn, ST, T, type Tone } from '../theme';
 
 const SmallChip = ({ label, fg, bg }: { label: string; fg: string; bg: string }): JSX.Element => (
@@ -18,6 +19,63 @@ const SmallChip = ({ label, fg, bg }: { label: string; fg: string; bg: string })
   </View>
 );
 
+const FINAL_KINDS = ['final', 'finalreview', 'finalstuck', 'complete'];
+
+/** Everything the two entry points show, derived once from the summary. */
+export const entryOf = (sl: SLSummary) => {
+  const units = sl.units ?? [];
+  const N = sl.units_total ?? units.length;
+  const cleared = sl.units_cleared ?? 0;
+  const kind = sl.next?.kind ?? null;
+  const onFinal = kind != null && FINAL_KINDS.includes(kind);
+  const policy = sl.rules?.policy ?? DEFAULT_RULES.policy;
+  const cur =
+    units.find((u) => u.part_id === (sl.next?.part_id ?? sl.current_part_id)) ??
+    units.find((u) => u.part_id === sl.current_part_id);
+  const curMeta = cur
+    ? statusMeta(cur.status, policy, { best: cur.best_pct, used: cur.attempts_used })
+    : null;
+  const hasCe = !!sl.course_end;
+  const pill = sl.complete
+    ? 'Complete'
+    : onFinal
+      ? 'Course-end assessment'
+      : (curMeta?.label ?? 'Not open yet');
+  const line =
+    sl.complete && hasCe
+      ? 'Course complete'
+      : onFinal
+        ? `All ${N} module${N === 1 ? '' : 's'} cleared`
+        : cur
+          ? `Module ${cur.unit_no} of ${N}${partTitle(cur) ? ` · ${partTitle(cur)}` : ''}`
+          : `${N} modules`;
+  const sub = sl.complete
+    ? `All ${N} modules cleared${hasCe ? ' and the course-end assessment passed' : ''}. Everything stays open to revise.`
+    : `${cleared} of ${N} modules cleared. Next: ${kind ? NEXT_VERB[kind] : 'continue the module content'}.`;
+  const cta = sl.complete
+    ? 'Review in self-learning'
+    : sl.started
+      ? 'Continue in self-learning'
+      : 'Enter self-learning';
+  const segs = units.map((u) => {
+    const m = statusMeta(u.status, policy, { best: u.best_pct, used: u.attempts_used });
+    if (['not_started', 'locked'].includes(u.status)) return T.surfaceAlt;
+    if (u.status === 'in_progress') return `${m.bd}55`;
+    return u.status === 'cleared' ? ST.success : m.bd;
+  });
+  return {
+    pill,
+    pillFg: sl.complete ? ST.success : (curMeta?.fg ?? T.muted),
+    pillBg: sl.complete ? ST.successSoft : (curMeta?.bg ?? T.chip),
+    line,
+    sub,
+    cta,
+    segs,
+    cleared,
+    N,
+  };
+};
+
 export const SLOverviewCard = ({
   sl,
   tone,
@@ -27,16 +85,10 @@ export const SLOverviewCard = ({
   tone: Tone;
   onPress: () => void;
 }): JSX.Element => {
-  const fin = sl.kind === 'complete';
-  const lbl = fin ? 'Complete' : sl.onFinal ? 'Course-end' : sl.meta.label;
-  const title = sl.onFinal
-    ? fin
-      ? 'Course complete'
-      : `All ${sl.total} units cleared`
-    : `Unit ${sl.unitNo} · ${sl.unit.name}`;
+  const e = entryOf(sl);
   return (
     <Touchable
-      accessibilityLabel="Open self-learning mode"
+      accessibilityLabel={e.cta}
       onPress={onPress}
       style={[styles.ovCard, { borderColor: `${tone.solid}55` }]}
     >
@@ -47,38 +99,25 @@ export const SLOverviewCard = ({
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={styles.ovKickRow}>
             <Text style={[styles.ovKick, { color: tone.ink }]}>Self-learning mode</Text>
-            <SmallChip
-              label={lbl}
-              fg={fin ? ST.success : sl.meta.fg}
-              bg={fin ? ST.successSoft : sl.meta.bg}
-            />
+            <SmallChip label={e.pill} fg={e.pillFg} bg={e.pillBg} />
           </View>
-          <Text style={styles.ovTitle}>{title}</Text>
-          <Text style={styles.ovSub}>
-            {fin ? 'Everything stays open to revise.' : `Next: ${sl.what}`}
-          </Text>
+          <Text style={styles.ovTitle}>{e.line}</Text>
+          <Text style={styles.ovSub}>{e.sub}</Text>
         </View>
         <Icon.arrowRight size={18} color={tone.solid} />
       </View>
       <View style={styles.ovSegs}>
-        {sl.statuses.map((m, k) => (
-          <View
-            key={k}
-            style={[
-              styles.ovSeg,
-              {
-                backgroundColor:
-                  m.k === 'cleared' ? ST.success : m.k === 'locked' ? T.surfaceAlt : m.bd,
-              },
-            ]}
-          />
+        {e.segs.map((c, k) => (
+          <View key={k} style={[styles.ovSeg, { backgroundColor: c }]} />
         ))}
       </View>
       <View style={styles.ovFoot}>
         <Text style={styles.ovFootText}>
-          {sl.cleared} of {sl.total} units cleared
+          {e.cleared} of {e.N} modules cleared
         </Text>
-        <Text style={styles.ovFootText}>Content, tests and catch-ups, in order</Text>
+        <Text style={[styles.ovFootText, { color: tone.ink, fontFamily: FONTS.sansSemibold }]}>
+          {e.cta}
+        </Text>
       </View>
     </Touchable>
   );
@@ -92,37 +131,25 @@ export const SLStudyBanner = ({
   sl: SLSummary;
   tone: Tone;
   onPress: () => void;
-}): JSX.Element => (
-  <Touchable
-    accessibilityLabel="Learn this course on your own"
-    onPress={onPress}
-    style={[styles.banner, { backgroundColor: tone.soft, borderColor: `${tone.solid}33` }]}
-  >
-    <Icon.route size={16} color={tone.solid} />
-    <View style={{ flex: 1, minWidth: 0 }}>
-      <Text style={styles.bannerTitle}>Learn this course on your own</Text>
-      <Text style={[styles.bannerSub, { color: tone.ink }]}>
-        Self-learning ·{' '}
-        {sl.onFinal
-          ? sl.kind === 'complete'
-            ? 'course complete'
-            : 'course-end assessment'
-          : `Unit ${sl.unitNo} of ${sl.total} · ${sl.meta.label.toLowerCase()}`}
-      </Text>
-    </View>
-    <Icon.chevronRight size={15} color={tone.solid} />
-  </Touchable>
-);
-
-export const SLListRow = ({ sl, tone }: { sl: SLListSummary; tone: Tone }): JSX.Element => (
-  <View style={styles.listRow}>
-    <Icon.route size={13} color={tone.solid} />
-    <Text style={styles.listText} numberOfLines={1}>
-      Self-learning · {sl.where}
-    </Text>
-    <SmallChip label={sl.chip} fg={sl.fg} bg={sl.bg} />
-  </View>
-);
+}): JSX.Element => {
+  const e = entryOf(sl);
+  return (
+    <Touchable
+      accessibilityLabel={e.cta}
+      onPress={onPress}
+      style={[styles.banner, { backgroundColor: tone.soft, borderColor: `${tone.solid}33` }]}
+    >
+      <Icon.route size={16} color={tone.solid} />
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={styles.bannerTitle}>Learn this course on your own</Text>
+        <Text style={[styles.bannerSub, { color: tone.ink }]} numberOfLines={1}>
+          Self-learning mode · {e.line.toLowerCase()} · {e.pill.toLowerCase()}
+        </Text>
+      </View>
+      <Icon.chevronRight size={15} color={tone.solid} />
+    </Touchable>
+  );
+};
 
 const styles = StyleSheet.create({
   // chip: 8.5 / mono 700 / uppercase / ls 0.3, padding 2/6, r5
@@ -181,16 +208,4 @@ const styles = StyleSheet.create({
   },
   bannerTitle: { fontSize: 12.5, fontFamily: FONTS.sansBold, color: T.ink },
   bannerSub: { fontSize: 11, fontFamily: FONTS.sans, marginTop: 1 },
-  // Course-list footer row (padding 9/16/11, top hairline)
-  listRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingTop: 9,
-    paddingHorizontal: 16,
-    paddingBottom: 11,
-    borderTopWidth: 1,
-    borderTopColor: T.lineSoft,
-  },
-  listText: { flex: 1, minWidth: 0, fontSize: 11.5, fontFamily: FONTS.sans, color: T.muted },
 });

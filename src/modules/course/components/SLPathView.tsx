@@ -1,6 +1,6 @@
 // Self-learning PATH — the landing view: plum hero, the "Up next" card, the review list,
-// the unit timeline, the course-end node and the facilitator card. 1:1 with the
-// prototype's pathView / heroCard / unitNode / courseEndNode.
+// the module timeline and the course-end node. Prototype layout (pathView / heroCard /
+// unitNode / courseEndNode), driven by the backend's LearningPath (handoff §6, copy §19).
 import { Fragment, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { EdgeInsets } from 'react-native-safe-area-context';
@@ -9,23 +9,30 @@ import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
 import {
-  allCleared,
-  budget,
-  defaultStep,
-  deckItemId,
-  finalBudget,
-  finalLeft,
-  finalPending,
-  learnItems,
-  nextUp,
+  COURSE_END_LABEL,
+  courseEndPart,
+  deUnit,
+  facOf,
+  flowNext,
+  isStuckish,
+  learnBlocks,
+  learnDone,
+  moduleLabel,
+  partTitle,
+  pctRound,
+  questionsLabel,
+  roleOf,
+  rulesOf,
   slJoin,
-  SL_RULES,
-  unitLearned,
+  statusOf,
+  triesUsed,
   unitMeta,
-} from '../selflearn/engine';
-import type { SLCourse, SLState, SLStep, SLUnit, SLUnitState } from '../selflearn/types';
+  unitParts,
+  unitRulesOf,
+} from '../selflearn/flow';
+import type { SLPart, SLPath, SLReviewItem } from '../selflearn/types';
 import { FONTS, inkOn, ST, T, type Tone } from '../theme';
-import { Avatar, Bar, GradientBg, Ring } from './atoms';
+import { Bar, GradientBg, Ring } from './atoms';
 import {
   mBody,
   mk,
@@ -41,40 +48,30 @@ const SAFE: Tone = { solid: ST.success, ink: ST.success, soft: ST.successSoft };
 const WARN: Tone = { solid: ST.warning, ink: ST.warning, soft: ST.warningSoft };
 const DANG: Tone = { solid: ST.danger, ink: ST.danger, soft: ST.dangerSoft };
 
-export const facultyInitials = (fac: string): string =>
-  fac
-    .replace('Dr. ', '')
-    .split(' ')
-    .map((w) => w[0] ?? '')
-    .slice(0, 2)
-    .join('')
-    .toUpperCase();
-
 export interface PathViewProps {
-  course: SLCourse;
-  state: SLState;
+  path: SLPath;
+  courseName: string;
   tone: Tone;
   code?: string | null;
   insets: EdgeInsets;
   onExit: () => void;
-  /** Open a step (default step of the unit when omitted); `back` = where its player returns. */
-  go: (ui: number, step?: SLStep | null, back?: 'path' | 'final') => void;
-  openStep: (ui: number, step: SLStep) => void;
-  goUnit: (ui: number) => void;
-  goFinal: (step?: SLStep) => void;
-  retryCarried: (ui: number) => void;
+  /** Open a module's page. */
+  goPart: (partId: number) => void;
+  /** Open a module on a given step (null = its default step). */
+  openStep: (partId: number, blockId: number | null) => void;
+  goFinal: () => void;
+  openReview: (item: SLReviewItem) => void;
+  markReviewed: (item: SLReviewItem) => void;
   onRules: () => void;
-  onAsk: () => void;
-  /** __DEV__ only — the prototype-controls sheet. */
-  onDemo?: () => void;
 }
 
 export const PathView = (p: PathViewProps): JSX.Element => {
-  const { course: cu, state: S, tone, insets } = p;
-  const N = cu.units.length;
-  const fac = cu.faculty;
+  const { path, tone, insets } = p;
+  const units = unitParts(path);
+  const N = units.length;
   const [hero, setHero] = useState({ w: 0, h: 0 });
-  const cleared = S.units.filter((u) => u.status === 'cleared').length;
+  const cleared = path.flow?.units_cleared ?? units.filter((u) => statusOf(u) === 'cleared').length;
+  const review = (path.flow?.review_list ?? []).filter((r) => !r.done);
 
   return (
     <>
@@ -88,7 +85,7 @@ export const PathView = (p: PathViewProps): JSX.Element => {
         <GradientBg width={hero.w} height={hero.h} tone={tone} id="sl-hero" />
         <View style={styles.heroRow}>
           <Touchable
-            accessibilityLabel="Back to the course page"
+            accessibilityLabel="Exit self-learning"
             onPress={p.onExit}
             style={styles.heroBtn}
           >
@@ -98,11 +95,11 @@ export const PathView = (p: PathViewProps): JSX.Element => {
             <View style={styles.heroKickRow}>
               <Icon.route size={11} color="#fff" />
               <Text style={styles.heroKick} numberOfLines={1}>
-                Self-learning{p.code ? ` · ${p.code}` : ''}
+                Self-learning mode{p.code ? ` · ${p.code}` : ''}
               </Text>
             </View>
             <Text style={styles.heroName} numberOfLines={1}>
-              {cu.name}
+              {p.courseName}
             </Text>
           </View>
           <Touchable
@@ -133,209 +130,258 @@ export const PathView = (p: PathViewProps): JSX.Element => {
       >
         <HeroCard {...p} />
 
-        {S.review.length > 0 ? (
+        {review.length > 0 ? (
           <View style={[slStyles.card, styles.reviewCard]}>
             <View style={styles.reviewHead}>
               <View style={styles.reviewIcon}>
                 <Icon.flag size={13} color={ST.warning} />
               </View>
               <Text style={styles.h13}>Review list</Text>
-              <Text style={styles.reviewCount}>· {S.review.length}</Text>
+              <Text style={styles.reviewCount}>· {review.length}</Text>
             </View>
-            {S.review.map((r) => {
-              const cuu = cu.units[r.unit];
-              if (!cuu) return null;
-              const id = deckItemId(cuu, r.topic);
-              return (
-                <Touchable
-                  key={`${r.unit}|${r.topic}`}
-                  accessibilityLabel={`Review ${r.topic}`}
-                  onPress={() => p.go(r.unit, id ? `learn:${id}` : null, 'path')}
-                  style={styles.reviewRow}
-                >
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.reviewTopic}>{r.topic}</Text>
-                    <Text style={styles.reviewWhy}>
-                      Unit {r.unit + 1} · {r.why}
-                    </Text>
-                  </View>
-                  <Text style={[styles.reviewGo, { color: tone.ink }]}>Review →</Text>
-                </Touchable>
-              );
-            })}
+            {review.map((r) => (
+              <Touchable
+                key={`${r.part_id}|${r.topic_id}`}
+                accessibilityLabel={`Review ${r.name}`}
+                onPress={() => (r.deck_block_id ? p.openReview(r) : p.markReviewed(r))}
+                style={styles.reviewRow}
+              >
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.reviewTopic}>{r.name}</Text>
+                  <Text style={styles.reviewWhy}>
+                    Module {r.unit_no} · {deUnit(r.why)}
+                  </Text>
+                </View>
+                <Text style={[styles.reviewGo, { color: tone.ink }]}>
+                  {r.deck_block_id ? 'Review →' : 'Mark reviewed'}
+                </Text>
+              </Touchable>
+            ))}
           </View>
         ) : null}
 
         <View>
           <View style={styles.pathHead}>
             <Text style={styles.h13}>Your path</Text>
-            <Text style={styles.pathSub}>· {N} units, in order</Text>
-          </View>
-          {cu.units.map((cuu, i) => (
-            <UnitNode key={cuu.unitId} cuu={cuu} u={S.units[i] as SLUnitState} i={i} {...p} />
-          ))}
-          <CourseEndNode {...p} />
-        </View>
-
-        <View style={[slStyles.card, styles.helpCard]}>
-          <Avatar initials={facultyInitials(fac)} size={36} />
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.helpTitle}>Stuck on something?</Text>
-            <Text style={styles.helpBody}>
-              Ask Sastra AI from any card. {fac} answers doubts and reviews.
+            <Text style={styles.pathSub}>
+              · {N} module{N === 1 ? '' : 's'}, in order
             </Text>
           </View>
-          <Touchable accessibilityLabel="Ask" onPress={p.onAsk} style={styles.askBtn}>
-            <Icon.sparkles size={13} color={tone.solid} />
-            <Text style={styles.askText}>Ask</Text>
-          </Touchable>
+          {units.map((part, i) => (
+            <UnitNode key={part.id} part={part} prev={units[i - 1]} {...p} />
+          ))}
+          {courseEndPart(path) ? <CourseEndNode {...p} /> : null}
         </View>
-
-        {p.onDemo ? (
-          <Touchable
-            accessibilityLabel="Prototype controls"
-            onPress={p.onDemo}
-            style={styles.demoPill}
-          >
-            <Icon.layers size={13} color={T.muted} />
-            <Text style={styles.demoText}>Prototype controls</Text>
-          </Touchable>
-        ) : null}
       </ScrollView>
     </>
   );
 };
 
-// ───── "Up next" hero card ─────
+// ───── "Up next" hero card (§6.1, copy §19 "Hero by kind") ─────
 
 const HeroCard = (p: PathViewProps): JSX.Element => {
-  const { course: cu, state: S, tone } = p;
-  const N = cu.units.length;
-  const fac = cu.faculty;
-  const nx = nextUp(cu, S);
-  const u = S.units[nx.ui] as SLUnitState;
-  const cuu = cu.units[nx.ui] as SLUnit;
-  const items = learnItems(cuu);
-  const learned = items.filter((it) => u.learned[it.id]).length;
-  const F = S.final;
-  const nextUnitLabel = nx.ui + 1 < N ? `Unit ${nx.ui + 2}` : 'the course-end assessment';
+  const { path, tone } = p;
+  const rules = rulesOf(path);
+  const fac = facOf(rules);
+  const units = unitParts(path);
+  const N = units.length;
+  const nx = flowNext(path);
+  const part = nx.part;
+  const ce = path.flow?.course_end ?? null;
+  const ur = part
+    ? unitRulesOf(path, part)
+    : { pass: rules.pass_pct, floor: rules.retest_floor, budget: rules.unit_budget };
+  const idx = part ? units.findIndex((u) => u.id === part.id) : -1;
+  const nextUnit = idx >= 0 ? units[idx + 1] : undefined;
+  const nextLabel = nextUnit
+    ? `Module ${nextUnit.unit_no}`
+    : ce
+      ? 'the course-end assessment'
+      : 'the end of the course';
+  const [learned, nLearn] = part ? learnDone(part) : [0, 0];
+  const weak = (part?.flow?.weak_topics ?? []).map((t) => t.name);
+  const attNo = part ? triesUsed(part) + 1 : 1;
+  const modNo = part?.unit_no ?? 1;
+  const where = part ? moduleLabel(part) : '';
 
-  let kicker = `Up next · Unit ${cuu.no} of ${N}`;
-  let title = '';
+  let kicker = `Up next · ${where}`;
+  let title = nx.block?.title ?? (part ? partTitle(part) || `Module ${part.unit_no}` : '');
   let sub = '';
   let label = 'Continue';
-  let act = (): void => p.go(nx.ui, nx.step);
+  let act = (): void => {
+    if (part) p.openStep(part.id, nx.block?.id ?? null);
+  };
   let accent = tone;
   let strip = true;
 
-  if (nx.kind === 'learn') {
-    const it = items.find((x) => `learn:${x.id}` === nx.step);
-    title = it?.title ?? '';
-    sub = `${it?.sub ?? ''} · ${learned} of ${items.length} done in ${cuu.name}`;
-    label = learned ? 'Continue learning' : 'Start the unit';
-  } else if (nx.kind === 'practice') {
-    title = 'Practice set';
-    sub = '4 questions with instant feedback. Not marked, and it doesn’t use an attempt.';
-    label = 'Start practice';
-  } else if (nx.kind === 'assess') {
-    title = `Unit ${cuu.no} assessment`;
-    sub = `6 questions. ${SL_RULES.pass}% clears ${cuu.name} and opens ${nextUnitLabel}.`;
-    label = 'Take the assessment';
-  } else if (nx.kind === 'retest') {
-    accent = WARN;
-    kicker = `Retest · Unit ${cuu.no}`;
-    title = `Focused retest on ${slJoin(u.weak)}`;
-    sub = `4 new questions on what you missed. Attempt ${u.attempts.length + 1} of ${budget(u)}.`;
-    label = 'Start retest';
-  } else if (nx.kind === 'catchup') {
-    const k = Number((nx.step ?? '').split(':')[1]);
-    const steps = u.remediation?.steps ?? [];
-    accent = WARN;
-    kicker = `Catch-up · Unit ${cuu.no} · step ${k + 1} of ${steps.length}`;
-    title = steps[k]?.title ?? '';
-    sub = 'Built from the topics you missed. A reassessment with new questions follows.';
-    label = 'Continue catch-up';
-  } else if (nx.kind === 'reassess') {
-    accent = WARN;
-    kicker = `Reassessment · Unit ${cuu.no}`;
-    title = `Unit ${cuu.no} reassessment`;
-    sub = `New questions across the unit. Attempt ${u.attempts.length + 1} of ${budget(u)}.`;
-    label = 'Start reassessment';
-  } else if (nx.kind === 'stuck') {
-    accent = DANG;
-    kicker = `${S.policy === 'block' ? 'Blocked' : 'Stuck'} · Unit ${cuu.no}`;
-    title = `Unit ${cuu.no} needs a different approach`;
-    sub =
-      S.policy === 'block'
-        ? `${u.attempts.length} attempts without clearing. ${nextUnitLabel[0]?.toUpperCase()}${nextUnitLabel.slice(1)} stays closed until this unit is cleared or ${fac} reviews it.`
-        : `${u.attempts.length} attempts without clearing. See what to try next, or move on and come back to it.`;
-    label = 'See what to try next';
-  } else if (nx.kind === 'carried') {
-    accent = DANG;
-    strip = false;
-    kicker = `Moved on · Unit ${cuu.no}`;
-    title = `Unit ${cuu.no} is still not cleared`;
-    sub = 'Every other unit is done. The course-end assessment opens once this one is cleared.';
-    label = u.next === 'reassess' ? 'Take the reassessment' : 'Retry the unit';
-    act = () => (u.next === 'reassess' ? p.openStep(nx.ui, 'reassess') : p.retryCarried(nx.ui));
-  } else if (nx.kind === 'final') {
-    accent = SAFE;
-    strip = false;
-    kicker = F.attempts.length
-      ? `Course-end · attempt ${F.attempts.length + 1} of ${finalBudget(S)}`
-      : 'All units cleared';
-    title = F.attempts.length
-      ? 'Retake the course-end assessment'
-      : 'The course-end assessment is open';
-    sub = `${N * 2} questions from across all ${N} units. ${SL_RULES.pass}% completes the course.`;
-    label = F.attempts.length ? 'Retake' : 'Start course-end assessment';
-    act = () => p.goFinal();
-  } else if (nx.kind === 'finalreview') {
-    const pend = finalPending(S);
-    accent = WARN;
-    strip = false;
-    kicker = 'Course-end · review first';
-    title = `Review ${pend.length} topic${pend.length > 1 ? 's' : ''}, then retake`;
-    sub = `Your last course-end attempt was ${F.attempts[F.attempts.length - 1]?.pct ?? 0}%. The retake opens once you’ve gone back over what you missed.`;
-    label = 'See the topics';
-    act = () => p.goFinal();
-  } else if (nx.kind === 'finalstuck') {
-    accent = DANG;
-    strip = false;
-    kicker = `Course-end · ${F.attempts.length} attempts`;
-    title = 'The course-end assessment needs a different approach';
-    sub = 'See what to try, or ask your facilitator to review.';
-    label = 'See what to try next';
-    act = () => p.goFinal();
-  } else if (nx.kind === 'complete') {
-    accent = SAFE;
-    strip = false;
-    kicker = 'Course complete';
-    title = `You’ve completed ${cu.name}`;
-    sub = `All ${N} units cleared and the course-end assessment passed at ${Math.max(...F.attempts.map((a) => a.pct))}%.`;
-    label = 'See your result';
-    act = () => p.goFinal(`result:${F.attempts.length - 1}`);
+  switch (nx.kind) {
+    case 'learn': {
+      const b = nx.block;
+      const what =
+        b?.block_type === 'concept_deck' && b.content?.card_count
+          ? `Study deck · ${b.content.card_count} cards`
+          : 'Learning item';
+      sub = `${what}. ${learned} of ${nLearn} learning items done in this module.`;
+      label = learned ? 'Continue learning' : 'Start the module';
+      break;
+    }
+    case 'practice':
+      title = 'Practice set';
+      sub = `${nx.block?.assessment?.question_count ? `${nx.block.assessment.question_count} questions` : 'Questions'} with instant feedback. Not marked, and it doesn’t use an attempt.`;
+      label = 'Start practice';
+      break;
+    case 'assess':
+      title = `Module ${modNo} assessment`;
+      sub = `${nx.block ? `${questionsLabel(nx.block)} questions. ` : ''}${ur.pass}% clears the module and opens ${nextLabel}.`;
+      label = 'Take the assessment';
+      break;
+    case 'retest':
+      accent = WARN;
+      kicker = `Retest · ${where}`;
+      title = `Focused retest on ${slJoin(weak) || 'the topics you missed'}`;
+      sub = `New questions on what you missed. Attempt ${attNo} of ${ur.budget}.`;
+      label = 'Start retest';
+      break;
+    case 'catchup': {
+      const steps = part?.blocks.filter((b) => roleOf(b) === 'catchup') ?? [];
+      const k = nx.block ? steps.findIndex((b) => b.id === nx.block?.id) : -1;
+      accent = WARN;
+      kicker = `Catch-up · Module ${modNo}${k >= 0 ? ` · step ${k + 1} of ${steps.length}` : ''}`;
+      sub = 'Built from the topics you missed. A reassessment with new questions follows.';
+      label = 'Continue catch-up';
+      break;
+    }
+    case 'evaluating': {
+      const failed = !!part?.flow?.evaluation?.failed;
+      accent = WARN;
+      strip = false;
+      kicker = `Being evaluated · ${where}`;
+      title = 'Your submission is being evaluated';
+      sub = failed
+        ? 'This is taking longer than expected. Please be patient; your submission is saved and your result will show here.'
+        : 'Your result and the next step will show here in a moment.';
+      label = 'View status';
+      break;
+    }
+    case 'reassess':
+      accent = WARN;
+      kicker = `Up next · ${where}`;
+      title = `Module ${modNo} reassessment`;
+      sub = `New questions across the module. Attempt ${attNo} of ${ur.budget}.`;
+      label = 'Start reassessment';
+      break;
+    case 'stuck': {
+      const used = part?.flow?.attempts_used ?? 0;
+      accent = DANG;
+      strip = false;
+      kicker = `${rules.policy === 'block' ? 'Blocked' : 'Stuck'} · ${where}`;
+      title = `Module ${modNo} needs a different approach`;
+      sub =
+        rules.policy === 'block'
+          ? `${used} attempts without clearing. ${nextLabel.charAt(0).toUpperCase()}${nextLabel.slice(1)} stays closed until this module is cleared or ${fac} reviews it.`
+          : `${used} attempts without clearing. You can move on to the next module.`;
+      label = 'View';
+      act = () => part && p.openStep(part.id, null);
+      break;
+    }
+    case 'carried': {
+      const others = units.filter((u) => u.id !== part?.id).every((u) => statusOf(u) === 'cleared');
+      accent = DANG;
+      strip = false;
+      kicker = `Moved on · ${where}`;
+      title = `Module ${modNo} is still not cleared`;
+      sub = others
+        ? 'Every other module is done. The course-end assessment opens once this one is cleared.'
+        : 'This one stays on your path as not cleared.';
+      label = nx.block ? 'Take the reassessment' : 'View module';
+      act = () => part && (nx.block ? p.openStep(part.id, nx.block.id) : p.goPart(part.id));
+      break;
+    }
+    case 'final': {
+      const tried = (ce?.attempts_used ?? 0) > 0;
+      accent = SAFE;
+      strip = false;
+      kicker = tried
+        ? `Course-end assessment · attempt ${(ce?.attempts_used ?? 0) + 1} of ${ce?.budget ?? rules.course_end_budget}`
+        : 'All modules cleared';
+      title = tried ? 'Retake the course-end assessment' : 'The course-end assessment is open';
+      sub = `Questions from across all ${N} modules. ${rules.pass_pct}% completes the course.`;
+      label = tried ? 'Retake' : 'Start course-end assessment';
+      act = p.goFinal;
+      break;
+    }
+    case 'finalreview': {
+      const pend = (ce?.flagged_topics ?? []).filter((f) => !f.done).length;
+      accent = WARN;
+      strip = false;
+      kicker = 'Course-end assessment · review first';
+      title = `Review ${pend} topic${pend === 1 ? '' : 's'}, then retake`;
+      sub = `Your last course-end attempt was ${pctRound(ce?.attempts?.[ce.attempts.length - 1]?.pct ?? ce?.best_pct)}%. The retake opens once you’ve gone back over what you missed.`;
+      label = 'See the topics';
+      act = p.goFinal;
+      break;
+    }
+    case 'finalstuck':
+      accent = DANG;
+      strip = false;
+      kicker = `Course-end assessment · ${ce?.attempts_used ?? 0} attempts`;
+      title = 'The course-end assessment needs a different approach';
+      sub = `You can ask ${fac} to review.`;
+      label = 'View';
+      act = p.goFinal;
+      break;
+    case 'complete':
+      accent = SAFE;
+      strip = false;
+      kicker = 'Course complete';
+      if (ce) {
+        title = `You’ve completed ${p.courseName}`;
+        sub = `All ${N} modules cleared and the course-end assessment passed at ${pctRound(ce.best_pct)}%.`;
+        label = 'See your result';
+        act = p.goFinal;
+      } else {
+        title = `You’ve cleared all ${N} modules`;
+        sub = 'Everything in your path stays open, so you can go back and revise any module.';
+        label = 'Review Module 1';
+        act = () => units[0] && p.goPart(units[0].id);
+      }
+      break;
+    default:
+      break;
   }
 
-  const assessState: SLIconState =
-    u.next === 'stuck'
-      ? 'stuck'
-      : u.next === 'retest' || u.next === 'remediation' || u.next === 'reassess'
-        ? 'warn'
-        : nx.kind === 'assess'
-          ? 'current'
-          : 'todo';
-  const lastAtt = u.attempts[u.attempts.length - 1];
+  // Strip: Learn k/n · Practice · Assessment (last %)
+  const s = part ? statusOf(part) : 'not_started';
+  const practice = part?.blocks.filter((b) => roleOf(b) === 'practice') ?? [];
+  const lastAtt = part?.flow?.attempts[part.flow.attempts.length - 1];
+  const assessState: SLIconState = isStuckish(s)
+    ? 'stuck'
+    : ['retest_due', 'catchup', 'reassess_due', 'evaluating'].includes(s)
+      ? 'warn'
+      : nx.kind === 'assess'
+        ? 'current'
+        : 'todo';
   const steps: { label: string; state: SLIconState }[] = [
     {
-      label: `Learn ${learned}/${items.length}`,
-      state: learned === items.length ? 'done' : nx.kind === 'learn' ? 'current' : 'todo',
+      label: `Learn ${learned}/${nLearn}`,
+      state: nLearn && learned === nLearn ? 'done' : nx.kind === 'learn' ? 'current' : 'todo',
     },
+    ...(practice.length
+      ? [
+          {
+            label: 'Practice',
+            state: (practice.every((b) => b.progress.completed)
+              ? 'done'
+              : nx.kind === 'practice'
+                ? 'current'
+                : 'todo') as SLIconState,
+          },
+        ]
+      : []),
     {
-      label: 'Practice',
-      state: u.practiced ? 'done' : nx.kind === 'practice' ? 'current' : 'todo',
+      label: lastAtt ? `Assessment · ${pctRound(lastAtt.pct)}%` : 'Assessment',
+      state: assessState,
     },
-    { label: lastAtt ? `Test · ${lastAtt.pct}%` : 'Test', state: assessState },
   ];
   const tinted = accent !== tone;
 
@@ -355,22 +401,22 @@ const HeroCard = (p: PathViewProps): JSX.Element => {
       <Text style={mBody(12)}>{sub}</Text>
       {strip ? (
         <View style={styles.strip}>
-          {steps.map((s, k) => (
-            <Fragment key={s.label}>
+          {steps.map((st, k) => (
+            <Fragment key={st.label}>
               {k > 0 ? <View style={styles.stripLine} /> : null}
               <View style={styles.stripStep}>
-                <SLStepIcon state={s.state} tone={tone} size={14} />
+                <SLStepIcon state={st.state} tone={tone} size={14} />
                 <Text
                   style={[
                     styles.stripText,
                     {
-                      fontFamily: s.state === 'current' ? FONTS.sansBold : FONTS.sansMedium,
-                      color: s.state === 'todo' ? T.muted : T.ink,
+                      fontFamily: st.state === 'current' ? FONTS.sansBold : FONTS.sansMedium,
+                      color: st.state === 'todo' ? T.muted : T.ink,
                     },
                   ]}
                   numberOfLines={1}
                 >
-                  {s.label}
+                  {st.label}
                 </Text>
               </View>
             </Fragment>
@@ -390,55 +436,58 @@ const HeroCard = (p: PathViewProps): JSX.Element => {
   );
 };
 
-// ───── Unit node on the timeline ─────
+// ───── Module node on the timeline ─────
 
 const UnitNode = ({
-  cuu,
-  u,
-  i,
-  state: S,
+  part,
+  prev,
+  path,
   tone,
-  goUnit,
-}: PathViewProps & { cuu: SLUnit; u: SLUnitState; i: number }): JSX.Element => {
-  const m = unitMeta(u, S.policy);
-  const [learned, total] = unitLearned(cuu, u);
-  const locked = u.status === 'locked';
-  const active = u.status === 'active';
-  const carried = u.status === 'carried';
+  goPart,
+}: PathViewProps & { part: SLPart; prev: SLPart | undefined }): JSX.Element => {
+  const rules = rulesOf(path);
+  const ur = unitRulesOf(path, part);
+  const m = unitMeta(part, rules);
+  const s = statusOf(part);
+  const [learned, total] = learnDone(part);
+  const locked = s === 'locked';
+  const carried = s === 'carried';
+  const active = !locked && !carried && s !== 'cleared';
   const state: SLIconState = locked
     ? 'locked'
-    : u.status === 'cleared'
+    : s === 'cleared'
       ? 'done'
-      : m.k === 'stuck' || m.k === 'blocked' || carried
+      : isStuckish(s) || carried
         ? 'stuck'
         : m.k === 'active'
           ? 'current'
           : 'warn';
+  const atts = part.flow?.attempts ?? [];
+  const weak = (part.flow?.weak_topics ?? []).map((t) => t.name);
   let line: string | null = null;
   if (active) {
-    const st = defaultStep(cuu, u);
-    const rem = u.remediation?.steps ?? [];
-    line = st.startsWith('learn:')
-      ? `Learning · ${learned} of ${total} done`
-      : st === 'practice'
-        ? 'Next: practice set'
-        : st === 'assess'
-          ? 'Next: unit assessment'
-          : st === 'retest'
-            ? `Next: retest on ${u.weak.join(', ')}`
-            : st.startsWith('remed:')
-              ? `Catch-up · ${rem.filter((s) => s.done).length} of ${rem.length} steps`
-              : st === 'reassess'
-                ? 'Next: reassessment'
-                : st === 'stuck'
-                  ? `${u.attempts.length} attempts without clearing`
-                  : null;
+    if (s === 'retest_due') line = `Retest due on ${slJoin(weak) || 'the topics you missed'}`;
+    else if (s === 'catchup') {
+      const c = part.blocks.filter((b) => roleOf(b) === 'catchup');
+      line = `Catch-up · ${c.filter((b) => b.progress.completed).length} of ${c.length} steps, then a reassessment`;
+    } else if (s === 'reassess_due')
+      line = `Reassessment due · attempt ${triesUsed(part) + 1} of ${ur.budget}`;
+    else if (s === 'evaluating')
+      line = part.flow?.evaluation?.failed
+        ? 'Submitted · being evaluated, taking longer than expected'
+        : 'Submitted · being evaluated';
+    else if (isStuckish(s))
+      line = `${atts.length} attempts without clearing (${atts.map((a) => `${pctRound(a.pct)}%`).join(' → ')})`;
+    else line = `Learning · ${learned} of ${total} done`;
   }
   const sub = locked
-    ? `Opens when Unit ${i} is cleared`
+    ? `Opens when ${prev ? moduleLabel(prev) : `Module ${part.unit_no - 1}`} is cleared${rules.policy === 'advance' ? `, or when you move on from it after ${ur.budget} attempts` : ''}.`
     : carried
-      ? `${slJoin(u.weak)} on your review list`
-      : (line ?? cuu.topics.map((t) => t.name).join(' · '));
+      ? `You moved on after ${atts.length} attempts.${weak.length ? ` ${slJoin(weak)} ${weak.length > 1 ? 'are' : 'is'} on your review list.` : ''}`
+      : (line ??
+        learnBlocks(part)
+          .map((b) => b.title)
+          .join(' · '));
 
   return (
     <View style={styles.nodeRow}>
@@ -448,7 +497,7 @@ const UnitNode = ({
             <View style={styles.currentWrap}>
               <View style={[styles.currentHalo, { backgroundColor: tone.soft }]} />
               <View style={[styles.currentDot, { backgroundColor: tone.solid }]}>
-                <Text style={[styles.currentNo, { color: inkOn(tone.solid) }]}>{cuu.no}</Text>
+                <Text style={[styles.currentNo, { color: inkOn(tone.solid) }]}>{part.unit_no}</Text>
               </View>
             </View>
           ) : (
@@ -458,13 +507,13 @@ const UnitNode = ({
         <View
           style={[
             styles.railLine,
-            u.status === 'cleared' ? { backgroundColor: ST.success, opacity: 0.5 } : null,
+            s === 'cleared' ? { backgroundColor: ST.success, opacity: 0.5 } : null,
           ]}
         />
       </View>
       <Touchable
-        accessibilityLabel={`Unit ${cuu.no} · ${cuu.name}`}
-        onPress={() => goUnit(i)}
+        accessibilityLabel={moduleLabel(part)}
+        onPress={() => goPart(part.id)}
         style={[
           styles.node,
           {
@@ -478,11 +527,18 @@ const UnitNode = ({
       >
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={mk(locked ? T.mutedSoft : m.fg)}>
-            Unit {cuu.no} · {m.label}
+            Module {part.unit_no} · {m.label}
+            {part.progress.time_spent_sec >= 60
+              ? ` · ${Math.round(part.progress.time_spent_sec / 60)}m`
+              : ''}
           </Text>
-          <Text style={[styles.nodeName, { color: locked ? T.muted : T.ink }]}>{cuu.name}</Text>
-          {/* Clamped: real units list ~18 syllabus entries (the prototype's had 2–3). */}
-          <Text style={styles.nodeLine} numberOfLines={2}>
+          {/* "Module 1 · In progress" above already names it — skip a title that only repeats it. */}
+          {partTitle(part) ? (
+            <Text style={[styles.nodeName, { color: locked ? T.muted : T.ink }]}>
+              {partTitle(part)}
+            </Text>
+          ) : null}
+          <Text style={styles.nodeLine} numberOfLines={3}>
             {sub}
           </Text>
           {active && state === 'current' ? (
@@ -495,10 +551,10 @@ const UnitNode = ({
               />
             </View>
           ) : null}
-          {u.attempts.length > 0 && !active ? (
+          {atts.length > 0 && !active ? (
             <View style={styles.chips}>
-              {u.attempts.map((a, k) => (
-                <PctChip key={k} pct={a.pct} />
+              {atts.map((a) => (
+                <PctChip key={a.attempt_id} pct={a.pct} pass={ur.pass} floor={ur.floor} />
               ))}
             </View>
           ) : null}
@@ -511,42 +567,41 @@ const UnitNode = ({
 
 // ───── Course-end node ─────
 
-const CourseEndNode = ({ course: cu, state: S, tone, goFinal }: PathViewProps): JSX.Element => {
-  const N = cu.units.length;
-  const all = allCleared(S);
-  const F = S.final;
-  const carried = S.units.filter((u) => u.status === 'carried').length;
-  const last = F.attempts[F.attempts.length - 1];
-  const pend = finalPending(S).length;
-  let label = 'Locked';
+const CourseEndNode = ({ path, tone, goFinal }: PathViewProps): JSX.Element => {
+  const units = unitParts(path);
+  const N = units.length;
+  const rules = rulesOf(path);
+  const ce = path.flow?.course_end;
+  const status = ce?.status ?? 'locked';
+  const carried = path.flow?.units_carried ?? 0;
+  const flagged = (ce?.flagged_topics ?? []).filter((f) => !f.done).length;
+  let label = COURSE_END_LABEL[status] ?? 'Locked';
   let col: string = T.mutedSoft;
   let state: 'locked' | 'done' | 'stuck' | 'warn' | 'current' = 'locked';
   let line = carried
-    ? `Opens once every unit is cleared · ${carried} moved on from`
-    : `Opens when all ${N} units are cleared`;
-  if (all) {
-    if (F.passed) {
-      label = `Passed · ${Math.max(...F.attempts.map((a) => a.pct))}%`;
-      col = ST.success;
-      state = 'done';
-      line = 'Course complete';
-    } else if (last && last.decision === 'stuck' && finalLeft(S) <= 0) {
-      label = `Stuck · ${F.attempts.length} attempts`;
-      col = ST.danger;
-      state = 'stuck';
-      line = 'See what to try, or ask for a review';
-    } else if (last && pend) {
-      label = `Review ${pend} topic${pend > 1 ? 's' : ''} first`;
-      col = ST.warning;
-      state = 'warn';
-      line = `Last attempt ${last.pct}%`;
-    } else {
-      label = last ? 'Retake open' : 'Open';
-      col = tone.ink;
-      state = 'current';
-      line = `${N * 2} questions · ${SL_RULES.pass}% completes the course`;
-    }
+    ? `Opens once every module is cleared · ${carried} moved on from`
+    : `Opens when all ${N} modules are cleared`;
+  if (status === 'passed') {
+    label = `Passed · ${pctRound(ce?.best_pct)}%`;
+    col = ST.success;
+    state = 'done';
+    line = 'Course complete';
+  } else if (status === 'stuck' || status === 'review_requested') {
+    label = `${COURSE_END_LABEL[status]} · ${ce?.attempts_used ?? 0} attempts`;
+    col = ST.danger;
+    state = 'stuck';
+    line = `Ask ${facOf(rules)} to review`;
+  } else if (status === 'review') {
+    label = `Review ${flagged} topic${flagged === 1 ? '' : 's'} first`;
+    col = ST.warning;
+    state = 'warn';
+    line = `Best attempt ${pctRound(ce?.best_pct)}%`;
+  } else if (status === 'open' || status === 'retake') {
+    col = tone.ink;
+    state = 'current';
+    line = `${rules.pass_pct}% completes the course`;
   }
+  const open = status !== 'locked';
   const boxBg =
     state === 'done'
       ? ST.success
@@ -574,22 +629,22 @@ const CourseEndNode = ({ course: cu, state: S, tone, goFinal }: PathViewProps): 
         </View>
       </View>
       <Touchable
-        accessibilityLabel="Whole-course check"
-        onPress={() => goFinal()}
+        accessibilityLabel="Course-end assessment"
+        onPress={goFinal}
         style={[
           styles.node,
           {
             backgroundColor: T.surface,
             borderWidth: 1,
-            borderStyle: all ? 'solid' : 'dashed',
+            borderStyle: open ? 'solid' : 'dashed',
             borderColor: state === 'current' ? `${tone.solid}55` : T.line,
           },
         ]}
       >
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={mk(col)}>Course-end · {label}</Text>
-          <Text style={[styles.nodeName, { color: all ? T.ink : T.muted }]}>
-            Whole-course check
+          <Text style={[styles.nodeName, { color: open ? T.ink : T.muted }]}>
+            Course-end assessment
           </Text>
           <Text style={styles.nodeLine}>{line}</Text>
         </View>
@@ -719,34 +774,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // facilitator card
-  helpCard: { flexDirection: 'row', alignItems: 'center', gap: 11 },
-  helpTitle: { fontSize: 12.5, fontFamily: FONTS.sansBold, color: T.ink },
-  helpBody: { fontSize: 11, fontFamily: FONTS.sans, color: T.muted, lineHeight: 15, marginTop: 1 },
-  askBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    height: 34,
-    paddingHorizontal: 12,
-    borderRadius: 9,
-    borderWidth: 1,
-    borderColor: T.line,
-    backgroundColor: T.surface,
-  },
-  askText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: T.ink },
-  // __DEV__ prototype-controls pill
-  demoPill: {
-    alignSelf: 'center',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    height: 32,
-    paddingHorizontal: 12,
-    borderRadius: 999,
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    borderColor: T.mutedSoft,
-  },
-  demoText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: T.muted },
 });

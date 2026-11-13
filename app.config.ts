@@ -58,21 +58,24 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         '@react-native-firebase/crashlytics',
         // @react-native-firebase/firestore has no config plugin — the base `app` plugin + the
         // installed native pod cover it (nothing to list here).
-        [
-          'expo-build-properties',
-          // targetSdk 36 (Android 16) for Play Store's target-API requirement. compileSdk is
-          // pinned to 36 too (you can't target higher than you compile against). The app is
-          // already edge-to-edge, so the main API-35/36 behaviour change is handled. Requires
-          // Android SDK Platform 36 + build-tools 36 installed and AGP >= 8.6 (here: 8.8.2).
-          // minSdk 29 (Android 10) — drops Android 7/8/9. Android 9 (and older) can't validate
-          // the GlobalSign Root R6 cert chain, so login fails there anyway; the Expo default is 24.
-          {
-            android: { minSdkVersion: 29, targetSdkVersion: 36, compileSdkVersion: 36 },
-            ios: { useFrameworks: 'static' },
-          },
-        ],
       ]
     : [];
+
+  // Native build knobs — ALWAYS applied (brand-independent), single expo-build-properties entry:
+  // • android target/compile SDK 36 (Play Store target-API requirement; needs SDK Platform 36 +
+  //   build-tools 36 and AGP >= 8.6). minSdk 29 (Android 10): Android 9 and older can't validate
+  //   the GlobalSign Root R6 cert chain, and the face detector (@core/faceproctor) needs >= 26.
+  // • ios.deploymentTarget 15.5 — GoogleMLKit/FaceDetection (@core/faceproctor) needs >= 15.5.
+  // • ios.useFrameworks 'static' — required by @react-native-firebase, so Firebase brands only.
+  const buildPropertiesPlugin: PluginEntry[] = [
+    [
+      'expo-build-properties',
+      {
+        android: { minSdkVersion: 29, targetSdkVersion: 36, compileSdkVersion: 36 },
+        ios: { deploymentTarget: '15.5', ...(fb ? { useFrameworks: 'static' } : {}) },
+      },
+    ],
+  ];
 
   // Android FCM notification icon plugin — typed as PluginEntry[] so the tuple isn't widened.
   const notificationPlugin: PluginEntry[] = notificationIconSrc
@@ -146,6 +149,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Android 13+ runtime permission FCM needs to show notifications.
       permissions: [
         'android.permission.CAMERA',
+        // Video answers record sound (expo-camera and VisionCamera / @core/faceproctor).
+        'android.permission.RECORD_AUDIO',
         ...(fb ? ['android.permission.POST_NOTIFICATIONS'] : []),
       ],
       // Brand google-services.json (undefined when the brand has no Firebase → skipped).
@@ -187,6 +192,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // @react-native-firebase on iOS. Prebuild wires google-services.json (Android) +
       // GoogleService-Info.plist (iOS) natively — nothing to touch per-platform by hand.
       ...firebasePlugins,
+      // Android SDK levels + iOS deployment target / static frameworks (see above).
+      ...buildPropertiesPlugin,
       // Android FCM small-notification icon + tint (white silhouette). Brand + Firebase gated.
       ...notificationPlugin,
       // TRUE edge-to-edge (SDK 52 needs this lib — RN 0.76 isn't edge-to-edge by default).
@@ -227,11 +234,28 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         },
       ],
       [
-        // Live QR join-code scanning (Live Interactive Teaching). iOS camera usage string;
-        // Android CAMERA permission is already declared above.
+        // Live QR join-code scanning (Live Interactive Teaching) and self-learning video answers
+        // (records camera + microphone). Android CAMERA is declared above; the plugin adds
+        // RECORD_AUDIO (recordAudioAndroid defaults to true).
         'expo-camera',
         {
-          cameraPermission: 'Allow $(PRODUCT_NAME) to use the camera to scan a live session QR.',
+          cameraPermission:
+            'Allow $(PRODUCT_NAME) to use the camera to scan a live session QR and record video answers.',
+          microphonePermission: 'Allow $(PRODUCT_NAME) to record audio for your video answers.',
+        },
+      ],
+      [
+        // react-native-vision-camera — the camera behind @core/faceproctor (ML Kit face
+        // detection) that self-learning video answers record on. The face-detector package
+        // autolinks ML Kit; no extra plugin. Code scanner off (expo-camera handles QR).
+        'react-native-vision-camera',
+        {
+          cameraPermissionText:
+            'Allow $(PRODUCT_NAME) to use the camera to record your answer and check you are in frame.',
+          enableMicrophonePermission: true,
+          microphonePermissionText:
+            'Allow $(PRODUCT_NAME) to use the microphone to record your spoken answer.',
+          enableCodeScanner: false,
         },
       ],
       // Pins Android ABIs to arm64-v8a on every prebuild (smaller/faster builds;
@@ -319,6 +343,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // environment config source of truth = @core/config/environments (keyed by appEnv).
       appBrand: brand,
       appEnv: process.env.APP_ENV ?? 'staging', // 'staging' | 'production'
+      // Is the ML Kit face detector in THIS binary? FACE_PROCTOR=0 (iOS simulator builds) drops
+      // its pod in react-native.config.js; @core/faceproctor then serves its no-op camera.
+      faceProctorEnabled: process.env.FACE_PROCTOR !== '0',
       eas: { projectId: process.env.EAS_PROJECT_ID ?? '' },
       // iOS App Store numeric id (per brand) — used only to build the force-update store link.
       // Surfaced to runtime via expo-constants (Constants.expoConfig.extra.appStoreId).

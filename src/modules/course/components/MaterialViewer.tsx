@@ -9,7 +9,7 @@
 // Self-learning reuses this viewer with `sl`: its kicker replaces the meta line, an
 // optional "why" note sits under the header, and the footer's action reports back to the
 // path (prototype SLMMaterialPlayer) instead of only ticking the local flag.
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -32,7 +32,7 @@ import { Icon } from '../Icons';
 import { FONTS, ST, T, type Tone } from '../theme';
 import type { CoMaterial } from '../types';
 import { GhostButton, SolidButton } from './atoms';
-import { SLButton } from './SLAtoms';
+import { SLButton, SLTimeSpent } from './SLAtoms';
 
 const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic'];
 const VIDEO_EXTS = ['mp4', 'mov', 'webm', 'm4v', '3gp', 'mkv'];
@@ -54,6 +54,7 @@ const FILE_EXTS = [
   'odt',
   'odp',
 ];
+const OFFICE_EXTS = ['ppt', 'pptx', 'doc', 'docx', 'xls', 'xlsx'];
 // react-native-pdf on Android needs explicit width/height; inset the page inside its frame.
 const PDF_PAD = 10;
 
@@ -89,6 +90,10 @@ export const MaterialViewer = ({
     done: boolean;
     doneLabel?: string | null;
     onDone: () => void;
+    /** Seconds spent so far, shown live in the header (ISS_002). */
+    timeSpent?: () => number;
+    /** Where to remember the PDF page, to reopen at it (ISS_041). */
+    resumeKey?: string;
   };
 }): JSX.Element => {
   const [pdfLocal, setPdfLocal] = useState<string | null>(null);
@@ -96,6 +101,10 @@ export const MaterialViewer = ({
   const [imgError, setImgError] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [pageSize, setPageSize] = useState({ w: 0, h: 0 });
+  const [pageNo, setPageNo] = useState<{ page: number; total: number } | null>(null);
+  // Read once: the PDF opens at the page the student left, then scrolls freely.
+  const [startPage] = useState(() => (sl?.resumeKey ? (storage.getNumber(sl.resumeKey) ?? 1) : 1));
+  const pdfSource = useMemo(() => (pdfLocal ? { uri: pdfLocal, cache: true } : null), [pdfLocal]);
   // No material-progress API yet — "Mark done" persists LOCALLY (MMKV) per material so
   // it survives reopening/app restart (SGC-13: was resetting to "Mark as done" each open).
   const doneKey = `course.matDone.${m.id}`;
@@ -246,9 +255,14 @@ export const MaterialViewer = ({
             setPageSize((p) => (p.w === width && p.h === height ? p : { w: width, h: height }));
           }}
         >
-          {pdfLocal && pageSize.w > PDF_PAD * 2 ? (
+          {pdfSource && pageSize.w > PDF_PAD * 2 ? (
             <Pdf
-              source={{ uri: pdfLocal, cache: true }}
+              source={pdfSource}
+              page={startPage}
+              onPageChanged={(page, total) => {
+                setPageNo({ page, total });
+                if (sl?.resumeKey) storage.setNumber(sl.resumeKey, page);
+              }}
               onError={() => setPdfError(true)}
               trustAllCerts={false}
               horizontal={false}
@@ -268,6 +282,13 @@ export const MaterialViewer = ({
               <ActivityIndicator color={tone.solid} />
             </View>
           )}
+          {pageNo ? (
+            <View pointerEvents="none" style={styles.pageNo}>
+              <Text style={styles.pageNoText}>
+                {pageNo.page} / {pageNo.total}
+              </Text>
+            </View>
+          ) : null}
         </View>
       );
     }
@@ -288,7 +309,12 @@ export const MaterialViewer = ({
       );
     }
     // Office docs & anything else — Google's viewer needs a public URL.
-    const viewer = `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(url)}`;
+    // Self-learning uses Office's viewer for Office files, like the web: Google's page counter
+    // stays on "1/11" while the student scrolls (ISS_026).
+    const viewer =
+      sl && OFFICE_EXTS.includes(ext)
+        ? `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(url)}`
+        : `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(url)}`;
     return (
       <WebView
         source={{ uri: viewer }}
@@ -337,6 +363,7 @@ export const MaterialViewer = ({
             )}
           </Touchable>
         )}
+        {sl?.timeSpent ? <SLTimeSpent secs={sl.timeSpent} /> : null}
         <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.iconBtn}>
           <Icon.x size={15} color={T.muted} />
         </Touchable>
@@ -399,6 +426,16 @@ const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: T.bg },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   pdfFrame: { flex: 1, backgroundColor: T.bg },
+  pageNo: {
+    position: 'absolute',
+    bottom: 12,
+    alignSelf: 'center',
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+  },
+  pageNoText: { fontFamily: FONTS.monoBold, fontSize: 11.5, color: '#fff' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
