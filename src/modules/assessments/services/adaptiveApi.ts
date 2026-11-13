@@ -17,6 +17,18 @@ const adaptive = apiFor(
   `https://g5yrbrzz1i.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`,
 );
 
+// ADAPTIVE_SOCKETS_MOBILE_HANDOFF: get-test, per-question submit/save and final submit moved to
+// this v2 gateway, which publishes Centrifugo events for the faculty live-monitor grid (open →
+// in_progress, each answer → progress, final → submitted). Request/response are byte-identical to
+// the legacy host above — rollback = point these three calls back at `adaptive`. Other calls
+// (logTabSwitch) and results stay on their old gateways.
+// NOTE: the handoff only names the `vapt` (production) stage; the stage here follows
+// appEnvironment like every other gateway, so staging resolves to `…/test/v2` — confirm with
+// backend that the test stage exists on c9iuosdfc1.
+const adaptiveV2 = apiFor(
+  `https://c9iuosdfc1.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}/v2`,
+);
+
 // Handoff §2.3: `device` is the platform CLASS ('web' | 'mobile'); the model + OS go in details.
 const DEVICE = 'mobile';
 const DEVICE_DETAILS =
@@ -44,7 +56,7 @@ const safeMap = <T>(label: string, fn: () => T): T => {
 interface AdaOptionDTO {
   id: number;
   name?: string;
-  selected_option?: number;
+  selected_option?: number | string; // handoff shows "0 | 1" — may arrive as a string
   media?: number;
   option_img?: string;
 }
@@ -213,7 +225,9 @@ const mapQuestion = (q: AdaQuestionDTO): AdaptiveQ => ({
     img: o.option_img || undefined,
   })),
   selectedOptionIds: (q.test_questions_options ?? [])
-    .filter((o) => o.selected_option === 1)
+    // Number(): the handoff types it "0 | 1", so accept both 1 and "1" — a strict === 1 would
+    // restore nothing on resume if the backend sends the string form.
+    .filter((o) => Number(o.selected_option) === 1)
     .map((o) => o.id),
   isAiPicker: (q.is_ai_picker ?? 0) === 1,
   mathType: q.math_type ?? 1,
@@ -279,69 +293,100 @@ const answerRow = (a: AdaptiveAnswer): Record<string, unknown> => ({
   next: a.actionType === 1 ? 1 : 0,
 });
 
+// ⛔ TEMP TEST ONLY — REVERT (with the blocks in submitQuestion + saveAnswer). Reset on every app
+// reload. Round 3: Next is normal (0); the first 2 background SAVES of an edited earlier answer fail.
+let testForcedNextFailsLeft = 0;
+let testForcedSaveFailsLeft = 2;
+
 export const adaptiveApi = {
   /** 1 — init the session: first question + fallback bank + meta. */
   getTest: (testId: number): Promise<AdaptiveInit> =>
-    adaptive
+    adaptiveV2
       .get<AdaInitDTO>('/adaptiveGetTest', { params: { test_id: testId } })
       .then((res) => safeMap('init', () => mapInit(res))),
 
   /** 2 — submit the current answer (action_type 1 = Next) and fetch the next question. 4.5s
    *  timeout → caller falls back to the local bank. `noMore` when the engine returns no questions.
-   *  `silentOffline`: an offline/transport failure must reach the runner's fallback catch (which
-   *  serves a local bank question, like the webapp) WITHOUT the shared "No internet" alert — the
-   *  fallback is the user-facing response here, not a popup. */
-  submitQuestion: (testId: number, a: AdaptiveAnswer): Promise<AdaptiveAdvance> =>
-    adaptive
-      .post<AdaSubmitQDTO>(
-        '/adaptiveMcqQuestionSubmission',
-        {
-          questionnaire_id: testId,
-          question_answers: [answerRow({ ...a, actionType: 1 })],
-          total_timetaken: a.totalTimetaken,
-        },
-        { timeout: 4500, silentOffline: true },
-      )
-      .then((res) => {
-        // Accept both the array shape and the singular { question, options } shape. For the singular
-        // form, fold the split-out `options` into the question's `test_questions_options` (unless the
-        // question already carries them) so mapQuestion sees a normal question. `question: null`
-        // (no-theta-change re-submit) yields no next question — the runner continues from the cache.
-        const fromArray = (res.questions ?? [])[0] ?? null;
-        const singular = res.question
-          ? {
-              ...res.question,
-              test_questions_options: res.question.test_questions_options ?? res.options,
-            }
-          : null;
-        const dto = fromArray ?? singular;
-        return { next: dto ? mapQuestion(dto) : null, noMore: dto == null };
-      }),
+   *  Offline → the shared "No internet connection…" alert (OK) shows via @core/api and the runner
+   *  does NOT fall back — the student stays on the question and retries Next once online.
+   *  `earlier` = answers of OTHER questions the backend doesn't have yet (a Next that timed out into
+   *  the fallback bank, a failed background save). They ride along FIRST, in served order, as
+   *  action_type 3 / next 0 (save, no advance); the current answer goes LAST as the only next: 1. */
+  submitQuestion: (
+    testId: number,
+    a: AdaptiveAnswer,
+    earlier: AdaptiveAnswer[] = [],
+  ): Promise<AdaptiveAdvance> =>
+    // ⛔ TEMP TEST ONLY — REVERT: the first `testForcedNextFailsLeft` (2) Next calls after an app (re)load
+    // fail like an API error (not offline), so the runner serves a fallback question and keeps the
+    // answer unsent for the final batch. Every later Next goes to the server normally.
+    __DEV__ && testForcedNextFailsLeft > 0
+      ? (testForcedNextFailsLeft--,
+        logger.warn(`TEST: forced Next error (${testForcedNextFailsLeft} forced fails left)`),
+        Promise.reject(new Error('TEST: forced adaptiveMcqQuestionSubmission error')))
+      : adaptiveV2
+          .post<AdaSubmitQDTO>(
+            '/adaptiveMcqQuestionSubmission',
+            {
+              questionnaire_id: testId,
+              question_answers: [
+                ...earlier.map((e) => answerRow({ ...e, actionType: 3 })),
+                answerRow({ ...a, actionType: 1 }),
+              ],
+              total_timetaken: a.totalTimetaken,
+            },
+            { timeout: 4500 },
+          )
+          .then((res) => {
+            // Accept both the array shape and the singular { question, options } shape. For the singular
+            // form, fold the split-out `options` into the question's `test_questions_options` (unless the
+            // question already carries them) so mapQuestion sees a normal question. `question: null`
+            // (no-theta-change re-submit) yields no next question — the runner continues from the cache.
+            const fromArray = (res.questions ?? [])[0] ?? null;
+            const singular = res.question
+              ? {
+                  ...res.question,
+                  test_questions_options: res.question.test_questions_options ?? res.options,
+                }
+              : null;
+            const dto = fromArray ?? singular;
+            return { next: dto ? mapQuestion(dto) : null, noMore: dto == null };
+          }),
 
   /** 2b — save an answer WITHOUT advancing (action_type 3, next 0): an edited earlier question the
    *  student is leaving via Previous / a jump (handoff Flows 6 + 18). The backend records it (theta
    *  re-computed on a changed option) and returns `question: null` — nothing to map. */
   saveAnswer: (testId: number, a: AdaptiveAnswer): Promise<void> =>
-    adaptive
-      .post<AdaSubmitQDTO>('/adaptiveMcqQuestionSubmission', {
-        questionnaire_id: testId,
-        question_answers: [answerRow({ ...a, actionType: 3 })],
-        total_timetaken: a.totalTimetaken,
-      })
-      .then(() => undefined),
+    // ⛔ TEMP TEST ONLY — REVERT: the first `testForcedSaveFailsLeft` saves fail like an API error,
+    // so the edited answer stays dirty and rides along with the next Next (or the final submit).
+    __DEV__ && testForcedSaveFailsLeft > 0
+      ? (testForcedSaveFailsLeft--,
+        logger.warn(`TEST: forced save error (${testForcedSaveFailsLeft} forced fails left)`),
+        Promise.reject(new Error('TEST: forced save error')))
+      : adaptiveV2
+          .post<AdaSubmitQDTO>('/adaptiveMcqQuestionSubmission', {
+            questionnaire_id: testId,
+            question_answers: [answerRow({ ...a, actionType: 3 })],
+            total_timetaken: a.totalTimetaken,
+          })
+          .then(() => undefined),
 
-  /** 3 — final submission. `a` is the last answer not yet sent via Next (action_type 2) or null —
-   *  `question_answers` is optional (handoff §2.3). Returns the submission id + recorded count. */
+  /** 3 — final submission. `answers` = EVERY answer the backend doesn't have yet (never sent, or
+   *  changed after it was sent), in served order, each as action_type 2. Backend confirmed
+   *  (2026-11) that `question_answers` accepts and processes all entries in one call. Omitted when
+   *  empty — `question_answers` is optional (handoff §2.3). Returns the submission id + count. */
   submitTestFinal: (
     testId: number,
-    a: AdaptiveAnswer | null,
+    answers: AdaptiveAnswer[],
     submissionType: number, // 1 timeout · 2 interruption · 3 manual · 4 tab-switch · 5 faculty
     reason: string,
   ): Promise<AdaptiveSubmitResult> =>
-    adaptive
+    adaptiveV2
       .post<AdaSubmitFinalDTO>('/adaptiveMcqTestSubmission', {
         questionnaire_id: testId,
-        ...(a ? { question_answers: [answerRow({ ...a, actionType: 2 })] } : {}),
+        ...(answers.length > 0
+          ? { question_answers: answers.map((a) => answerRow({ ...a, actionType: 2 })) }
+          : {}),
         test_submission_type: submissionType,
         device: DEVICE,
         device_details: DEVICE_DETAILS,

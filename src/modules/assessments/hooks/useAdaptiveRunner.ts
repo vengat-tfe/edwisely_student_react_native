@@ -111,6 +111,10 @@ export interface AdaptiveEntry {
   submittedSelected: number[] | null; // last selection POSTed for this question (null = never)
 }
 
+/** Never sent, or changed after it was sent → the backend doesn't have this answer yet. */
+const isUnsent = (e: AdaptiveEntry): boolean =>
+  e.submittedSelected == null || !sameSel(e.selected, e.submittedSelected);
+
 /** A numeric (field_type 3) answer string → the number array sent in `question_option_id` (the only
  *  answer channel the adaptive submit API documents — handoff §2.2/§5d). The doc (§6) splits on
  *  commas for multiple answers; blanks and partial input (e.g. "-", "3.", "") drop out. */
@@ -175,8 +179,14 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
   const [advancing, setAdvancing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const seenRef = useRef<Set<number>>(new Set());
-  // When the displayed question was last shown — drives per-question total_timetaken.
+  // Per-question time tracking. Each question keeps its OWN running total across every visit
+  // (Next / Previous / jump / review), so an answer carries its real time whenever it is sent —
+  // on Next, on a save, or later in the final submission's batch. `shownAtRef` = when the question
+  // on screen (`timedQidRef`) was shown this visit; leaving it adds that visit into `timeRef`.
+  // On RESUME, time from the earlier session isn't known (getTest doesn't return it) → starts at 0.
   const shownAtRef = useRef(Date.now());
+  const timedQidRef = useRef<number | null>(null);
+  const timeRef = useRef(new Map<number, { firstShownMs: number; spentMs: number }>());
   const doneRef = useRef(false);
 
   // Seed the history once init resolves. On a FRESH start this is the single first question; on
@@ -203,26 +213,53 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
     qs.forEach((q) => seenRef.current.add(q.id));
     setHistory(entries);
     setIndex(entries.length - 1);
-    shownAtRef.current = Date.now();
   }, [init.data, history.length]);
 
-  // Reset the per-question timer whenever the displayed question changes.
+  // The question on screen changed → bank the visit that just ended into the question we're
+  // leaving, then start timing the new one (its first-ever show is remembered for `started_time`).
+  const shownQid = history[index]?.q.id ?? null;
   useEffect(() => {
-    shownAtRef.current = Date.now();
-  }, [index]);
+    const now = Date.now();
+    const prev = timedQidRef.current;
+    if (prev != null && prev !== shownQid) {
+      const t = timeRef.current.get(prev);
+      if (t) t.spentMs += Math.max(0, now - shownAtRef.current);
+    }
+    if (shownQid != null && prev !== shownQid) {
+      if (!timeRef.current.has(shownQid))
+        timeRef.current.set(shownQid, { firstShownMs: now, spentMs: 0 });
+      timedQidRef.current = shownQid;
+      shownAtRef.current = now;
+    }
+  }, [shownQid]);
 
+  /** Total time on a question so far: banked visits + the live visit if it's the one on screen. */
+  const timeOf = (qid: number): { startedTimeMs: number; secs: number } => {
+    const now = Date.now();
+    const t = timeRef.current.get(qid);
+    const live = timedQidRef.current === qid ? Math.max(0, now - shownAtRef.current) : 0;
+    return {
+      startedTimeMs: t?.firstShownMs ?? now,
+      secs: Math.round(((t?.spentMs ?? 0) + live) / 1000),
+    };
+  };
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- timeOf reads refs only
   const answerOf = useCallback(
-    (entry: AdaptiveEntry, actionType: AdaptiveActionType = 1): AdaptiveAnswer => ({
-      actionType,
-      questionId: entry.q.id,
-      fieldType: entry.q.fieldType,
-      sectionId: entry.q.sectionId,
-      sectionMarks: entry.q.marks,
-      optionIds: entry.selected,
-      startedTimeMs: shownAtRef.current,
-      totalTimetaken: Math.max(0, Math.round((Date.now() - shownAtRef.current) / 1000)),
-      isAiPicker: entry.q.isAiPicker,
-    }),
+    (entry: AdaptiveEntry, actionType: AdaptiveActionType = 1): AdaptiveAnswer => {
+      const { startedTimeMs, secs } = timeOf(entry.q.id);
+      return {
+        actionType,
+        questionId: entry.q.id,
+        fieldType: entry.q.fieldType,
+        sectionId: entry.q.sectionId,
+        sectionMarks: entry.q.marks,
+        optionIds: entry.selected,
+        startedTimeMs,
+        totalTimetaken: secs,
+        isAiPicker: entry.q.isAiPicker,
+      };
+    },
     [],
   );
 
@@ -284,11 +321,13 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
       )
         return;
       const sent = entry.selected;
+      const answer = answerOf(entry, 3);
       void adaptiveApi
-        .saveAnswer(testId, answerOf(entry, 3))
+        .saveAnswer(testId, answer)
         .then(() =>
           setHistory((h) => (h[at]?.q.id === entry.q.id ? withSubmitted(h, at, sent) : h)),
         )
+        // Failed → stays dirty, so the final submission carries it.
         .catch(() => {});
     },
     [history, testId, answerOf],
@@ -318,49 +357,73 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
     async (entry: AdaptiveEntry, at: number): Promise<void> => {
       setAdvancing(true);
       const submitted = entry.selected;
+      const answer = answerOf(entry);
       const wasFrontier = at === history.length - 1;
+      // Earlier answers the backend doesn't have yet (a Next that timed out into the fallback bank,
+      // a failed background save) ride along in THIS request as action_type 3 (save, next 0) — so
+      // theta catches up now and they don't sit only on the device until the final submission.
+      const earlierIdx = history.flatMap((e, i) => (i !== at && isUnsent(e) ? [i] : []));
+      const earlierSent = earlierIdx.map((i) => ({
+        i,
+        id: history[i]!.q.id,
+        sel: history[i]!.selected,
+      }));
+      const markSent = (h: AdaptiveEntry[]): AdaptiveEntry[] =>
+        earlierSent.reduce(
+          (acc, x) => (acc[x.i]?.q.id === x.id ? withSubmitted(acc, x.i, x.sel) : acc),
+          h,
+        );
       try {
-        const res = await adaptiveApi.submitQuestion(testId, answerOf(entry));
+        const res = await adaptiveApi.submitQuestion(
+          testId,
+          answer,
+          earlierIdx.map((i) => answerOf(history[i]!, 3)),
+        );
         if (res.noMore || !res.next) {
           // No new question came back. Two cases:
           //   • re-submit of an EARLIER question with no theta change (question: null) → the answer
           //     is recorded; just continue to the already-served next question (don't dead-end).
           //   • frontier with nothing new → the engine has no more questions → Submit is the action.
-          setHistory((h) => withSubmitted(h, at, submitted));
+          setHistory((h) => withSubmitted(markSent(h), at, submitted));
           if (wasFrontier) setNoMore(true);
           else setIndex(() => Math.min(history.length - 1, at + 1));
         } else {
           const nq = res.next;
           seenRef.current.add(nq.id);
           setHistory((h) => [
-            ...withSubmitted(h, at, submitted),
+            ...withSubmitted(markSent(h), at, submitted),
             { q: nq, selected: [], numeric: '', submittedSelected: null },
           ]);
           setIndex((_) => history.length); // appended item sits at the old length
           setNoMore(false); // a fresh frontier exists again (matters for the point-4 re-submit path)
         }
-      } catch {
-        // 4.5s timeout / API error / offline (silentOffline → no popup) → local fallback bank;
-        // exhausted → end. Force isAiPicker so the "Fallback" badge shows AND the next submission
-        // carries is_ai_picker:1, letting the backend correct its prediction_order (handoff Flow 7 /
-        // §6) — the bank's own is_ai_picker can't be relied on.
+      } catch (e) {
+        // Offline → NO fallback question. @core/api already showed the shared "No internet
+        // connection…" alert (OK); leave the answer unsent and stay on this question so the
+        // student can press Next again once back online.
+        if (isOfflineError(e)) return;
+        // 4.5s timeout / API error → local fallback bank; exhausted → end. Force isAiPicker so the
+        // "Fallback" badge shows AND the next submission carries is_ai_picker:1, letting the backend
+        // correct its prediction_order (handoff Flow 7 / §6) — the bank's own is_ai_picker can't be
+        // relied on. The failed answer (and any earlier ones it carried) is NOT marked submitted (the
+        // backend may not have it): it stays unsent, and the next successful Next or the final
+        // submission sends it in `question_answers`.
         const fb = pickFallback(init.data?.bank ?? {}, entry.q, seenRef.current);
         if (fb) {
           seenRef.current.add(fb.id);
           setHistory((h) => [
-            ...withSubmitted(h, at, submitted),
+            ...h,
             { q: { ...fb, isAiPicker: true }, selected: [], numeric: '', submittedSelected: null },
           ]);
           setIndex((_) => history.length);
         } else {
-          setHistory((h) => withSubmitted(h, at, submitted));
           setNoMore(true);
         }
       } finally {
         setAdvancing(false);
       }
     },
-    [testId, answerOf, history.length, init.data],
+    [testId, answerOf, history, init.data],
   );
 
   const goNext = useCallback(async (): Promise<void> => {
@@ -390,28 +453,12 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
       doneRef.current = true;
       setSubmitting(true);
       const { type, reason } = AdaptiveSubmitReason[trigger];
-      const lastAt = history.length - 1;
       try {
-        // On an EDITED earlier question → save it first (action_type 3), since the final payload
-        // carries one answer. Best-effort: never blocks the submission.
-        if (index !== lastAt) {
-          const shown = history[index];
-          if (
-            shown &&
-            shown.submittedSelected != null &&
-            !sameSel(shown.selected, shown.submittedSelected)
-          )
-            await adaptiveApi.saveAnswer(testId, answerOf(shown, 3)).catch(() => {});
-        }
-        // question_answers is optional (handoff §2.3): send the last question only when it was
-        // never POSTed via Next, or was changed after it was (action_type 2, next 0).
-        const frontier = history[lastAt];
-        const pending =
-          frontier &&
-          (frontier.submittedSelected == null ||
-            !sameSel(frontier.selected, frontier.submittedSelected))
-            ? answerOf(frontier, 2)
-            : null;
+        // Push EVERY answer the backend doesn't have yet in ONE call (backend confirmed 2026-11 that
+        // question_answers processes all entries): never-sent ones (unsent frontier, a Next that
+        // timed out into the fallback bank) and ones changed after sending (incl. a failed background
+        // save) — in served order, each action_type 2, each with its own tracked time (timeOf).
+        const pending: AdaptiveAnswer[] = history.filter(isUnsent).map((e) => answerOf(e, 2));
         const result = await adaptiveApi.submitTestFinal(testId, pending, type, reason);
         // Datadog custom action — support/debug signal for adaptive exam submission.
         datadog.rum.addAction('assessment.submit_succeeded', { test_id: testId, adaptive: true });
@@ -430,7 +477,7 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
         setSubmitting(false);
       }
     },
-    [history, index, testId, answerOf],
+    [history, testId, answerOf],
   );
 
   const logTabSwitch = useCallback((): void => {
